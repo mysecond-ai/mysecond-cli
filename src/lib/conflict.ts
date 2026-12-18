@@ -57,6 +57,12 @@ function classifyConflict(input: SyncContextFileInput): ChangeFlags {
     return { cloudChanged: !sameBytes, localChanged: !sameBytes, isFirstSeen: true };
   }
 
+  // Same bytes on both sides is never a conflict, whatever the recorded
+  // hashes say (e.g. a Stop-hook push updated the server but not state.files).
+  if (localContent === file.content) {
+    return { cloudChanged: false, localChanged: false, isFirstSeen: false };
+  }
+
   const localHash = sha256(localContent);
   return {
     cloudChanged: file.current_hash !== lastSynced.cloudHash,
@@ -76,6 +82,11 @@ function recordSyncedFile(
   // local-wins) so up-sync never mistakes a real edit for a download.
   serverContent: string | null
 ): void {
+  // A recorded push (contextFiles/artifacts hash) describes what WE last sent.
+  // Once the server content is known (download) or the local side diverges,
+  // that record is stale: drop it so needsPush re-evaluates against serverContentHash.
+  if (state.contextFiles) delete state.contextFiles[filePath];
+  if (state.artifacts) delete state.artifacts[filePath];
   state.files[filePath] = {
     localHash: sha256(localContent),
     cloudHash,
@@ -113,6 +124,11 @@ export function resolveConflict(input: SyncContextFileInput): ConflictOutcome {
 
   if (!cloudChanged && !localChanged) {
     if (!syncState.files[file.file_path]) {
+      recordSyncedFile(syncState, file.file_path, localContent, file.current_hash, nowIso, file.content);
+    } else if (localContent === file.content) {
+      // Both sides hold the same bytes. Refresh the record so its hashes and
+      // serverContentHash describe the server again (state from older CLIs,
+      // or after a Stop-hook push that updated only contextFiles/artifacts).
       recordSyncedFile(syncState, file.file_path, localContent, file.current_hash, nowIso, file.content);
     }
     return { kind: 'unchanged' };

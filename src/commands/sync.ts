@@ -480,7 +480,9 @@ async function upSyncContextFiles(
   if (toSync.length === 0) return 0;
 
   const result = await contextFilesPush(ctx, toSync, silentSyncOpts(ctx));
-  if (result.synced > 0 || result.skipped > 0) {
+  // Record only on a clean accept, as runPushOnly does: a rejected file
+  // recorded as pushed would never be retried.
+  if ((result.errors?.length ?? 0) === 0 && (result.synced > 0 || result.skipped > 0)) {
     const now = new Date().toISOString();
     for (const f of toSync) {
       state.contextFiles[f.file_path] = { hash: f.current_hash, pushedAt: now };
