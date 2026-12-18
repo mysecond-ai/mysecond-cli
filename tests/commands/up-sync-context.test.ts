@@ -8,7 +8,7 @@ import { join } from 'node:path';
 
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
-import { runSync } from '../../src/commands/sync.js';
+import { runPushOnly, runSync } from '../../src/commands/sync.js';
 import type { CommandContext } from '../../src/lib/context.js';
 import { writeSyncState, readSyncState, type SyncState } from '../../src/lib/sync-state.js';
 
@@ -200,7 +200,7 @@ describe('upSyncContextFiles via runSync', () => {
     const down = emptyDownSync() as Record<string, unknown>;
     down.context_files = [
       { file_path: 'context/company.md', content: 'company', current_hash: shortHash('company') },
-      { file_path: 'context/product.md', content: 'product', current_hash: shortHash('product') },
+      { file_path: 'work/specs/outputs/prd-x.md', content: '# PRD', current_hash: shortHash('# PRD') },
     ];
 
     fetchMock.mockResolvedValueOnce(jsonResponse(down));
@@ -209,28 +209,111 @@ describe('upSyncContextFiles via runSync', () => {
     expect(code).toBe(0);
     // Only the cli-sync GET: nothing was pushed back up.
     expect(fetchMock).toHaveBeenCalledTimes(1);
+    expect(readSyncState(root).files['context/company.md']?.serverContentHash).toBe(
+      shortHash('company')
+    );
+
+    // The Stop hook's push-only pass on the same folder pushes nothing either.
+    fetchMock.mockClear();
+    await runPushOnly(ctx(root));
+    expect(fetchMock).toHaveBeenCalledTimes(0);
   });
 
-  it('still pushes a downloaded file once the user edits it', async () => {
+  it('pushes a downloaded file once the user edits it (runSync and push-only)', async () => {
+    const root = tmpProject();
+    seedState(root);
+    const { shortHash } = await import('../../src/lib/files.js');
+    const down = emptyDownSync() as Record<string, unknown>;
+    down.context_files = [
+      { file_path: 'context/company.md', content: 'company', current_hash: shortHash('company') },
+    ];
+    fetchMock.mockResolvedValueOnce(jsonResponse(down));
+    await runSync([], ctx(root));
+
+    writeFileSync(join(root, 'context/company.md'), 'company, edited');
+    fetchMock.mockClear();
+    fetchMock.mockResolvedValueOnce(jsonResponse({ synced: 1, skipped: 0, errors: [] }));
+    await runPushOnly(ctx(root));
+    expect(fetchMock).toHaveBeenCalledTimes(1);
+  });
+
+  it('pushes a kept-local edit (local changed, cloud unchanged)', async () => {
     const root = tmpProject();
     mkdirSync(join(root, 'context'), { recursive: true });
     writeFileSync(join(root, 'context/company.md'), 'company, edited');
-    const { sha256 } = await import('../../src/lib/files.js');
+    const { sha256, shortHash } = await import('../../src/lib/files.js');
     seedState(root, {
       files: {
         'context/company.md': {
           localHash: sha256('company'),
-          cloudHash: 'abc',
+          cloudHash: shortHash('company'),
           lastSyncedAt: '2026-04-29T00:00:00.000Z',
+          serverContentHash: shortHash('company'),
         },
       },
     });
+    const down = emptyDownSync() as Record<string, unknown>;
+    down.context_files = [
+      { file_path: 'context/company.md', content: 'company', current_hash: shortHash('company') },
+    ];
 
     fetchMock
-      .mockResolvedValueOnce(jsonResponse(emptyDownSync()))
+      .mockResolvedValueOnce(jsonResponse(down))
       .mockResolvedValueOnce(jsonResponse({ synced: 1, skipped: 0, errors: [] }));
 
     await runSync([], ctx(root));
     expect(fetchMock).toHaveBeenCalledTimes(2);
+    expect(readSyncState(root).files['context/company.md']?.serverContentHash).toBeUndefined();
+  });
+
+  it('pushes the local side of a local-wins conflict', async () => {
+    const root = tmpProject();
+    mkdirSync(join(root, 'context'), { recursive: true });
+    writeFileSync(join(root, 'context/company.md'), 'local edit');
+    const { sha256, shortHash } = await import('../../src/lib/files.js');
+    seedState(root, {
+      files: {
+        'context/company.md': {
+          localHash: sha256('original'),
+          cloudHash: shortHash('original'),
+          lastSyncedAt: '2026-04-29T00:00:00.000Z',
+        },
+      },
+    });
+    const down = emptyDownSync() as Record<string, unknown>;
+    down.context_files = [
+      { file_path: 'context/company.md', content: 'cloud edit', current_hash: shortHash('cloud edit') },
+    ];
+
+    fetchMock
+      .mockResolvedValueOnce(jsonResponse(down))
+      .mockResolvedValueOnce(jsonResponse({ synced: 1, skipped: 0, errors: [] }));
+
+    await runSync([], ctx(root, { strategy: 'local-wins' }));
+    expect(fetchMock).toHaveBeenCalledTimes(2);
+  });
+
+  it('pushes a revert after an earlier push', async () => {
+    const root = tmpProject();
+    mkdirSync(join(root, 'context'), { recursive: true });
+    writeFileSync(join(root, 'context/company.md'), 'company');
+    const { sha256, shortHash } = await import('../../src/lib/files.js');
+    seedState(root, {
+      files: {
+        'context/company.md': {
+          localHash: sha256('company'),
+          cloudHash: shortHash('company'),
+          lastSyncedAt: '2026-04-29T00:00:00.000Z',
+          serverContentHash: shortHash('company'),
+        },
+      },
+      contextFiles: {
+        'context/company.md': { hash: shortHash('company, edited'), pushedAt: '2026-04-29T01:00:00.000Z' },
+      },
+    });
+
+    fetchMock.mockResolvedValueOnce(jsonResponse({ synced: 1, skipped: 0, errors: [] }));
+    await runPushOnly(ctx(root));
+    expect(fetchMock).toHaveBeenCalledTimes(1);
   });
 });

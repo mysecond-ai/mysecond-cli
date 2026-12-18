@@ -433,19 +433,20 @@ function silentSyncOpts(ctx: CommandContext): { timeoutMs?: number } {
   return ctx.silent ? { timeoutMs: SILENT_SYNC_TIMEOUT_MS } : {};
 }
 
-// True when this file's content is exactly what the down-sync just wrote (or
-// recorded) for it. state.files keeps a full sha256 of the local content;
-// payload hashes are the 12-char shortHash, so compare by prefix. Without this
-// check, a first sync in a fresh folder pushes every file it just downloaded
-// straight back up (seen 2026-12-18: "pushed 19 files" in an empty folder).
-function matchesDownloadedContent(
+// Up-sync filter shared by SessionStart (runSync) and the Stop hook
+// (runPushOnly). A path we've pushed before is pushed again whenever it
+// changes. A path we've never pushed is skipped when its content is exactly
+// what the server holds (the down-sync just wrote it): without that, a first
+// sync in a fresh folder pushes every file it just downloaded straight back
+// (seen 2026-12-18: "19 artifacts pushed" in an empty folder).
+function needsPush(
   state: SyncState,
+  lastPushed: { hash: string } | undefined,
   filePath: string,
-  payloadHash: string
+  currentHash: string
 ): boolean {
-  const entry = state.files[filePath];
-  if (!entry || payloadHash.length < 12) return false;
-  return entry.localHash.startsWith(payloadHash);
+  if (lastPushed) return lastPushed.hash !== currentHash;
+  return state.files[filePath]?.serverContentHash !== currentHash;
 }
 
 async function upSyncArtifacts(
@@ -454,9 +455,7 @@ async function upSyncArtifacts(
 ): Promise<number> {
   const artifacts = scanArtifacts(ctx.rootDir);
   const toSync = artifacts.filter((a) => {
-    if (matchesDownloadedContent(state, a.file_path, a.current_hash)) return false;
-    const last = state.artifacts[a.file_path];
-    return !last || last.hash !== a.current_hash;
+    return needsPush(state, state.artifacts[a.file_path], a.file_path, a.current_hash);
   });
   if (toSync.length === 0) return 0;
 
@@ -476,9 +475,7 @@ async function upSyncContextFiles(
 ): Promise<number> {
   const files = scanContextFiles(ctx.rootDir);
   const toSync = files.filter((f) => {
-    if (matchesDownloadedContent(state, f.file_path, f.current_hash)) return false;
-    const last = state.contextFiles[f.file_path];
-    return !last || last.hash !== f.current_hash;
+    return needsPush(state, state.contextFiles[f.file_path], f.file_path, f.current_hash);
   });
   if (toSync.length === 0) return 0;
 
@@ -903,8 +900,7 @@ export async function runPushOnly(ctx: CommandContext): Promise<number> {
   try {
     const artifacts = scanArtifacts(ctx.rootDir);
     const toSync = artifacts.filter((a) => {
-      const last = state.artifacts[a.file_path];
-      return !last || last.hash !== a.current_hash;
+      return needsPush(state, state.artifacts[a.file_path], a.file_path, a.current_hash);
     });
     if (toSync.length > 0) {
       const res = await artifactsSync(ctx, toSync, opts);
@@ -937,8 +933,7 @@ export async function runPushOnly(ctx: CommandContext): Promise<number> {
   try {
     const files = scanContextFiles(ctx.rootDir);
     const toSync = files.filter((f) => {
-      const last = state.contextFiles[f.file_path];
-      return !last || last.hash !== f.current_hash;
+      return needsPush(state, state.contextFiles[f.file_path], f.file_path, f.current_hash);
     });
     if (toSync.length > 0) {
       const res = await contextFilesPush(ctx, toSync, opts);
