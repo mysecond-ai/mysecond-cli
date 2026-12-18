@@ -433,12 +433,28 @@ function silentSyncOpts(ctx: CommandContext): { timeoutMs?: number } {
   return ctx.silent ? { timeoutMs: SILENT_SYNC_TIMEOUT_MS } : {};
 }
 
+// True when this file's content is exactly what the down-sync just wrote (or
+// recorded) for it. state.files keeps a full sha256 of the local content;
+// payload hashes are the 12-char shortHash, so compare by prefix. Without this
+// check, a first sync in a fresh folder pushes every file it just downloaded
+// straight back up (seen 2026-12-18: "pushed 19 files" in an empty folder).
+function matchesDownloadedContent(
+  state: SyncState,
+  filePath: string,
+  payloadHash: string
+): boolean {
+  const entry = state.files[filePath];
+  if (!entry || payloadHash.length < 12) return false;
+  return entry.localHash.startsWith(payloadHash);
+}
+
 async function upSyncArtifacts(
   ctx: CommandContext,
   state: SyncState
 ): Promise<number> {
   const artifacts = scanArtifacts(ctx.rootDir);
   const toSync = artifacts.filter((a) => {
+    if (matchesDownloadedContent(state, a.file_path, a.current_hash)) return false;
     const last = state.artifacts[a.file_path];
     return !last || last.hash !== a.current_hash;
   });
@@ -460,6 +476,7 @@ async function upSyncContextFiles(
 ): Promise<number> {
   const files = scanContextFiles(ctx.rootDir);
   const toSync = files.filter((f) => {
+    if (matchesDownloadedContent(state, f.file_path, f.current_hash)) return false;
     const last = state.contextFiles[f.file_path];
     return !last || last.hash !== f.current_hash;
   });
