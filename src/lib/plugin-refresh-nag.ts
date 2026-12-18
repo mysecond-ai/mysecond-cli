@@ -66,6 +66,11 @@ export function maybePrintPluginRefreshNudge(
 
   if (!forced) {
     if (process.env.MYSECOND_NO_UPGRADE_NAG === '1') return;
+    // Public-plugin installs (mysecond-ai/pm-os via /mysecond) never run `init`,
+    // so they have no customerSlug. `plugin-refresh` refuses them ("no install
+    // found"), and their plugin updates through the marketplace. A nudge here
+    // would only tell a brand-new user to start a new session for nothing.
+    if (!state.customerSlug) return;
     if (!isPluginContractBehind(state.installedPluginContractVersion, latestContractVersion)) {
       return;
     }

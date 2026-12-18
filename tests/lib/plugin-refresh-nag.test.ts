@@ -24,7 +24,8 @@ function mkState(overrides: Partial<SyncState> = {}): SyncState {
     step9Auth401RetryCount: 0,
     customerId: null,
     workspaceScope: null,
-    customerSlug: null,
+    // An init'd per-customer install by default: the only kind the nudge serves.
+    customerSlug: 'acme',
     lastKnownLatestNpmVersion: null,
     lastUpgradePromptAt: null,
     lastClaudeBinPath: null,
@@ -144,6 +145,18 @@ describe('maybePrintPluginRefreshNudge', () => {
     } finally {
       process.stderr.write = origErr;
     }
+  });
+
+  it('emits nothing for a public-plugin install that never ran init (no customerSlug)', () => {
+    // /mysecond (mysecond-ai/pm-os) users: plugin-refresh refuses them and the
+    // marketplace updates their plugin, so the nudge would only tell a new
+    // trial user to start a new session for nothing.
+    for (const installed of [null, '1']) {
+      const s = mkState({ customerSlug: null, installedPluginContractVersion: installed });
+      maybePrintPluginRefreshNudge(s, tmpRoot, '2');
+      expect(s.lastPluginRefreshPromptAt).toBeNull();
+    }
+    expect(stdoutBuf).not.toContain('mySecond:');
   });
 
   it('nudges a null-installed (pre-feature cohort) customer', () => {
