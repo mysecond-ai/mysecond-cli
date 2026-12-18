@@ -460,7 +460,9 @@ async function upSyncArtifacts(
   if (toSync.length === 0) return 0;
 
   const result = await artifactsSync(ctx, toSync, silentSyncOpts(ctx));
-  if (result.synced > 0) {
+  // The artifacts response carries only { synced }: record only on a full
+  // accept, as runPushOnly does, so a rejected file is retried next time.
+  if (result.synced >= toSync.length) {
     const now = new Date().toISOString();
     for (const a of toSync) {
       state.artifacts[a.file_path] = { hash: a.current_hash, pushedAt: now };

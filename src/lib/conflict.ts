@@ -183,7 +183,10 @@ export function resolveConflict(input: SyncContextFileInput): ConflictOutcome {
   // Default + cloud-wins + non-interactive prompt fallback: take cloud, back
   // up local. Most customers hit this path.
   const localBackup = join(conflictsDir, `${safeName}-local-${stamp}.md`);
-  writeLocalFile(conflictsDir, `${safeName}-local-${stamp}.md`, localContent);
+  // Never overwrite the local edit unless its backup landed.
+  if (!writeLocalFile(conflictsDir, `${safeName}-local-${stamp}.md`, localContent)) {
+    return { kind: 'conflict-skipped' };
+  }
   const ok = writeLocalFile(ctx.rootDir, file.file_path, file.content);
   if (!ok) return { kind: 'conflict-skipped' };
   recordSyncedFile(syncState, file.file_path, file.content, file.current_hash, nowIso, file.content);
