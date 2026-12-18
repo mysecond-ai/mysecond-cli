@@ -14,7 +14,7 @@ import { mkdirSync } from 'node:fs';
 import { join } from 'node:path';
 
 import type { CommandContext } from './context.js';
-import { projectPaths, sha256, writeLocalFile } from './files.js';
+import { projectPaths, sha256, shortHash, writeLocalFile } from './files.js';
 import type { ContextFile } from './payload.js';
 import type { SyncState } from './sync-state.js';
 
@@ -57,6 +57,12 @@ function classifyConflict(input: SyncContextFileInput): ChangeFlags {
     return { cloudChanged: !sameBytes, localChanged: !sameBytes, isFirstSeen: true };
   }
 
+  // Same bytes on both sides is never a conflict, whatever the recorded
+  // hashes say (e.g. a Stop-hook push updated the server but not state.files).
+  if (localContent === file.content) {
+    return { cloudChanged: false, localChanged: false, isFirstSeen: false };
+  }
+
   const localHash = sha256(localContent);
   return {
     cloudChanged: file.current_hash !== lastSynced.cloudHash,
@@ -70,12 +76,24 @@ function recordSyncedFile(
   filePath: string,
   localContent: string,
   cloudHash: string,
-  nowIso: string
+  nowIso: string,
+  // The content the server holds, when the local file now equals it. Pass
+  // null when the local file diverges from the server (kept-local,
+  // local-wins) so up-sync never mistakes a real edit for a download.
+  serverContent: string | null
 ): void {
+  // A recorded push (contextFiles/artifacts hash) describes what WE last sent.
+  // Once the server content is known (download) or the local side diverges,
+  // that record is stale: drop it so needsPush re-evaluates against serverContentHash.
+  if (state.contextFiles) delete state.contextFiles[filePath];
+  if (state.artifacts) delete state.artifacts[filePath];
   state.files[filePath] = {
     localHash: sha256(localContent),
     cloudHash,
     lastSyncedAt: nowIso,
+    ...(serverContent !== null && serverContent === localContent
+      ? { serverContentHash: shortHash(serverContent) }
+      : {}),
   };
 }
 
@@ -98,7 +116,7 @@ export function resolveConflict(input: SyncContextFileInput): ConflictOutcome {
   if (localContent === null) {
     const ok = writeLocalFile(ctx.rootDir, file.file_path, file.content);
     if (!ok) return { kind: 'conflict-skipped' };
-    recordSyncedFile(syncState, file.file_path, file.content, file.current_hash, nowIso);
+    recordSyncedFile(syncState, file.file_path, file.content, file.current_hash, nowIso, file.content);
     return { kind: 'created', writtenPath: file.file_path };
   }
 
@@ -106,7 +124,12 @@ export function resolveConflict(input: SyncContextFileInput): ConflictOutcome {
 
   if (!cloudChanged && !localChanged) {
     if (!syncState.files[file.file_path]) {
-      recordSyncedFile(syncState, file.file_path, localContent, file.current_hash, nowIso);
+      recordSyncedFile(syncState, file.file_path, localContent, file.current_hash, nowIso, file.content);
+    } else if (localContent === file.content) {
+      // Both sides hold the same bytes. Refresh the record so its hashes and
+      // serverContentHash describe the server again (state from older CLIs,
+      // or after a Stop-hook push that updated only contextFiles/artifacts).
+      recordSyncedFile(syncState, file.file_path, localContent, file.current_hash, nowIso, file.content);
     }
     return { kind: 'unchanged' };
   }
@@ -114,12 +137,12 @@ export function resolveConflict(input: SyncContextFileInput): ConflictOutcome {
   if (cloudChanged && !localChanged) {
     const ok = writeLocalFile(ctx.rootDir, file.file_path, file.content);
     if (!ok) return { kind: 'conflict-skipped' };
-    recordSyncedFile(syncState, file.file_path, file.content, file.current_hash, nowIso);
+    recordSyncedFile(syncState, file.file_path, file.content, file.current_hash, nowIso, file.content);
     return { kind: 'updated-from-cloud', writtenPath: file.file_path };
   }
 
   if (localChanged && !cloudChanged) {
-    recordSyncedFile(syncState, file.file_path, localContent, file.current_hash, nowIso);
+    recordSyncedFile(syncState, file.file_path, localContent, file.current_hash, nowIso, null);
     return { kind: 'kept-local' };
   }
 
@@ -149,7 +172,7 @@ export function resolveConflict(input: SyncContextFileInput): ConflictOutcome {
   if (ctx.strategy === 'local-wins') {
     const cloudBackup = join(conflictsDir, `${safeName}-cloud-${stamp}.md`);
     writeLocalFile(conflictsDir, `${safeName}-cloud-${stamp}.md`, file.content);
-    recordSyncedFile(syncState, file.file_path, localContent, file.current_hash, nowIso);
+    recordSyncedFile(syncState, file.file_path, localContent, file.current_hash, nowIso, null);
     emitNotice(
       `Conflict in ${file.file_path} — kept local. Cloud version saved to ${cloudBackup}`,
       ctx
@@ -160,10 +183,13 @@ export function resolveConflict(input: SyncContextFileInput): ConflictOutcome {
   // Default + cloud-wins + non-interactive prompt fallback: take cloud, back
   // up local. Most customers hit this path.
   const localBackup = join(conflictsDir, `${safeName}-local-${stamp}.md`);
-  writeLocalFile(conflictsDir, `${safeName}-local-${stamp}.md`, localContent);
+  // Never overwrite the local edit unless its backup landed.
+  if (!writeLocalFile(conflictsDir, `${safeName}-local-${stamp}.md`, localContent)) {
+    return { kind: 'conflict-skipped' };
+  }
   const ok = writeLocalFile(ctx.rootDir, file.file_path, file.content);
   if (!ok) return { kind: 'conflict-skipped' };
-  recordSyncedFile(syncState, file.file_path, file.content, file.current_hash, nowIso);
+  recordSyncedFile(syncState, file.file_path, file.content, file.current_hash, nowIso, file.content);
   emitNotice(
     `Conflict in ${file.file_path} — kept cloud version (your local edits saved to ${localBackup})`,
     ctx

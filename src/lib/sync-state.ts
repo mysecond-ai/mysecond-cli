@@ -11,6 +11,12 @@ export interface SyncStateFileEntry {
   localHash: string;
   cloudHash: string;
   lastSyncedAt: string;
+  // shortHash of the content the server is known to hold for this path, set
+  // only when the down-sync wrote (or matched) the cloud version. Undefined
+  // when the local file diverges from the server (kept-local, local-wins) and
+  // on state written by older CLIs. Up-sync uses it to skip files it just
+  // downloaded.
+  serverContentHash?: string;
 }
 
 export interface SyncStateArtifactEntry {
