@@ -19,9 +19,11 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { runSync } from '../../src/commands/sync.js';
 import type { CommandContext } from '../../src/lib/context.js';
 import { writeSyncState, type SyncState } from '../../src/lib/sync-state.js';
+import { optInWorkspace } from '../helpers/workspace.js';
 
 function tmpProject(): string {
   const root = mkdtempSync(join(tmpdir(), 'mysecond-sync-nudge-'));
+  optInWorkspace(root);
   mkdirSync(join(root, '.claude'), { recursive: true });
   return root;
 }

@@ -13,9 +13,11 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { runArtifactSync } from '../../src/commands/artifact-sync.js';
 import type { CommandContext } from '../../src/lib/context.js';
 import { readSyncState } from '../../src/lib/sync-state.js';
+import { optInWorkspace } from '../helpers/workspace.js';
 
 function tmpProject(): string {
   const root = mkdtempSync(join(tmpdir(), 'mysecond-artifact-sync-'));
+  optInWorkspace(root);
   mkdirSync(join(root, '.claude'), { recursive: true });
   return root;
 }
@@ -285,6 +287,7 @@ describe('runArtifactSync — context-file branch', () => {
   // the rollbackPause MysecondError and the hook still returned 0.
   it('re-throws rollbackPause (exitCode 7) on context branch when server returns halt header', async () => {
     const root = mkdtempSync(join(tmpdir(), 'mysecond-pth-halt-'));
+    optInWorkspace(root);
     mkdirSync(join(root, 'context'), { recursive: true });
     writeFileSync(join(root, 'context/company.md'), 'x');
     fetchMock.mockResolvedValueOnce(
@@ -300,6 +303,7 @@ describe('runArtifactSync — context-file branch', () => {
 
   it('re-throws rollbackPause (exitCode 7) on artifact branch when server returns halt header', async () => {
     const root = mkdtempSync(join(tmpdir(), 'mysecond-pth-halt-art-'));
+    optInWorkspace(root);
     mkdirSync(join(root, 'specs/outputs'), { recursive: true });
     writeFileSync(join(root, 'specs/outputs/foo.md'), 'x');
     fetchMock.mockResolvedValueOnce(

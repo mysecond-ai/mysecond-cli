@@ -16,10 +16,12 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
 import { runEmitEvent } from '../../src/commands/emit-event.js';
 import type { CommandContext } from '../../src/lib/context.js';
+import { optInWorkspace } from '../helpers/workspace.js';
 
 // A synced PM-OS project: .claude/sync-state.json carrying a "customerId".
 function tmpProject(): string {
   const root = mkdtempSync(join(tmpdir(), 'mysecond-emit-event-'));
+  optInWorkspace(root);
   mkdirSync(join(root, '.claude'), { recursive: true });
   writeFileSync(
     join(root, '.claude/sync-state.json'),

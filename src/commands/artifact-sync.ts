@@ -20,6 +20,7 @@ import {
   type ContextFilePayload,
 } from '../lib/payload.js';
 import { updateSyncState } from '../lib/sync-state.js';
+import { isMysecondWorkspace } from '../lib/workspace.js';
 
 interface ToolEvent {
   tool_name?: string;
@@ -67,6 +68,10 @@ export async function runArtifactSync(
   ctx: CommandContext
 ): Promise<number> {
   if (ctx.apiKey.length === 0) return 0;
+  // Opt-in gate: this PostToolUse hook fires on every Write/Edit in every
+  // project once the plugin is installed. Outside a mySecond workspace,
+  // nothing is read or sent.
+  if (!isMysecondWorkspace(ctx.rootDir)) return 0;
 
   const raw = await readStdin();
   const event = parseEvent(raw);

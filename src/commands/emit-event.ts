@@ -9,13 +9,14 @@
 // problems. Mirrors artifact-sync's guards (no credential → silent skip) and
 // its best-effort posture (v1: no retry queue).
 
-import { existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdirSync, writeFileSync } from 'node:fs';
 import { randomUUID } from 'node:crypto';
-import { dirname, join } from 'node:path';
+import { join } from 'node:path';
 
 import { emitHookEvent, type HookEventPayload } from '../lib/api.js';
 import type { CommandContext } from '../lib/context.js';
 import { mysecondHome } from '../lib/mysecond-paths.js';
+import { findMysecondWorkspace } from '../lib/workspace.js';
 
 const HOOK_VERSION = 'v1' as const;
 const MAX_STDIN_BYTES = 1_000_000;
@@ -120,30 +121,11 @@ function classifySkill(name: string): { eventType: 'workflow_run' | 'skill_run';
   };
 }
 
-// Scope guard: only emit inside a synced mySecond PM-OS project — a project
-// marked by a .claude/sync-state.json that carries a "customerId" (written by
-// init/sync to bind the project to an account). A bare sync-state.json with no
-// customerId (e.g. a stale stub in an unrelated repo) does NOT count. Walk up
-// from `startDir`; no marker → unrelated Claude Code session → skip. Mirrors
-// the bash hooks' _in_pmos_project. Cheap string check (not JSON.parse) to
-// match the bash `grep -q '"customerId"'` and tolerate a half-written file.
-function inSyncedProject(startDir: string): boolean {
-  let dir = startDir;
-  while (dir.length > 0) {
-    const f = join(dir, '.claude', 'sync-state.json');
-    try {
-      if (existsSync(f) && readFileSync(f, 'utf8').includes('"customerId"')) {
-        return true;
-      }
-    } catch {
-      // Unreadable — keep walking up.
-    }
-    const parent = dirname(dir);
-    if (parent === dir) break; // reached filesystem root
-    dir = parent;
-  }
-  return false;
-}
+// Scope guard (see lib/workspace.ts): only emit inside a folder that opted in
+// to mySecond via `mysecond init`, walking up from the tool's cwd. The old
+// check matched any sync-state.json containing "customerId" — which every
+// sync-state.json does (the field defaults to null), including the ones the
+// pre-gate `mysecond sync` wrote into unrelated repos.
 
 // session_start is emitted once per session, on the FIRST emit-event fire of a
 // session, via a marker file under ~/.mysecond/sessions/<session_id> (shared
@@ -310,7 +292,7 @@ export async function runEmitEvent(
 
   // Scope guard: only inside a synced mySecond project. Walk up from the
   // event's cwd (where the tool actually ran), falling back to rootDir.
-  if (!inSyncedProject(cwd)) return 0;
+  if (findMysecondWorkspace(cwd) === null) return 0;
 
   const sessionId =
     typeof event.session_id === 'string' && event.session_id.length > 0
