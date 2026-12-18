@@ -16,13 +16,14 @@ Your API key comes from `mysecond.ai/activate/complete` after you finish the con
 | Command | Purpose |
 |---|---|
 | `mysecond init` | Install the PM OS into the current Claude Code workspace. Idempotent and resumable. |
+| `mysecond link` | Opt this folder in to sync without a full init (used by the plugin's `/mysecond` login). |
 | `mysecond sync` | Pull the latest context, skills, and agents from mysecond.ai into the workspace. |
 | `mysecond artifact-sync` | Push a changed artifact (skill output, doc, plan) up to mysecond.ai. |
 
 ### Which folders sync
 
-Only folders that opted in sync. Running `mysecond init` in a folder writes
-`.claude/mysecond-workspace.json`, and that is the opt-in. Installs made before
+Only folders that opted in sync. Running `mysecond init` or `mysecond link` in
+a folder writes `.claude/mysecond-workspace.json`, and that is the opt-in. Installs made before
 that file existed are recognized by the `customerSlug` or init ledger in
 `.claude/sync-state.json`.
 
