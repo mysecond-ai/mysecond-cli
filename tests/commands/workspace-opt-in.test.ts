@@ -234,7 +234,7 @@ describe('outside a workspace: nothing runs, nothing is sent, nothing is written
     expect(fetchMock).not.toHaveBeenCalled();
     const err = stderrSpy.mock.calls.map((c) => String(c[0])).join('');
     expect(err).toContain("isn't a mySecond workspace");
-    expect(err).toContain('init');
+    expect(err).toContain('mysecond link');
   });
 
   it('still refuses when a stray sync-state.json from the old bug is present', async () => {
@@ -414,5 +414,53 @@ describe('inside a workspace: sync never clobbers the customer\'s own files', ()
     const after = readFileSync(join(root, 'CLAUDE.md'), 'utf8');
     expect(after.startsWith(base)).toBe(true);
     expect(after).toContain('<!-- TEAM_OVERRIDE:START -->\nTeam rule: be brief.\n<!-- TEAM_OVERRIDE:END -->');
+  });
+});
+
+describe('`mysecond link` — opt-in without init (plugin /mysecond login flow)', () => {
+  it('links a folder so sync then runs there', async () => {
+    const { runLink } = await import('../../src/commands/link.js');
+    const root = otherProject();
+    expect(isMysecondWorkspace(root)).toBe(false);
+    expect(await runLink([], ctx(root, { silent: false }))).toBe(0);
+    expect(isMysecondWorkspace(root)).toBe(true);
+    expect(readFileSync(workspaceMarkerPath(root), 'utf8')).toContain('mysecond link');
+    // Linking writes only the marker: the folder's own files are untouched.
+    expect(readFileSync(join(root, 'CLAUDE.md'), 'utf8')).toBe(OTHER_CLAUDE_MD);
+    expect(readFileSync(join(root, 'context/company.md'), 'utf8')).toBe(OTHER_COMPANY_MD);
+
+    fetchMock.mockImplementation(async (url: string | URL) =>
+      String(url).includes('/cli-sync')
+        ? jsonResponse({ context_files: [], deleted_paths: [], syncedAt: new Date().toISOString() })
+        : jsonResponse({ synced: 0, skipped: 0 })
+    );
+    expect(await runSync([], ctx(root))).toBe(0);
+    expect(fetchMock.mock.calls.some((c) => String(c[0]).includes('/cli-sync'))).toBe(true);
+  });
+
+  it('is idempotent and writes nothing on --dry-run', async () => {
+    const { runLink } = await import('../../src/commands/link.js');
+    const dry = otherProject();
+    expect(await runLink([], ctx(dry, { dryRun: true }))).toBe(0);
+    expect(isMysecondWorkspace(dry)).toBe(false);
+
+    const root = otherProject();
+    await runLink([], ctx(root));
+    const first = readFileSync(workspaceMarkerPath(root), 'utf8');
+    expect(await runLink([], ctx(root))).toBe(0);
+    expect(readFileSync(workspaceMarkerPath(root), 'utf8')).toBe(first);
+  });
+
+  it('refuses to link a forbidden root like the home .claude folder', async () => {
+    const { runLink } = await import('../../src/commands/link.js');
+    const home = process.env.HOME!;
+    const dotClaude = join(home, '.claude');
+    mkdirSync(dotClaude, { recursive: true });
+    const { homedir } = await import('node:os');
+    // isForbiddenProjectDir reads homedir(); only assert when HOME is honored.
+    if (homedir() === home) {
+      expect(await runLink([], ctx(dotClaude))).toBe(1);
+      expect(isMysecondWorkspace(dotClaude)).toBe(false);
+    }
   });
 });

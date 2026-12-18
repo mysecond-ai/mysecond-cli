@@ -10,7 +10,9 @@
 // sync-state.json, and pushed the folder's context/ files UP to mySecond.
 //
 // THE RULE. A folder is a mySecond workspace only after an explicit opt-in:
-// `mysecond init` run in that folder. Init writes `.claude/mysecond-workspace.json`.
+// `mysecond init` or `mysecond link` run in that folder (the plugin's /mysecond
+// login flow never runs init, so it runs link after asking the user). Both
+// write `.claude/mysecond-workspace.json`.
 // Every sync/push/event path checks this first and does nothing — no reads of
 // workspace files, no writes, no network — anywhere else.
 //
@@ -78,16 +80,20 @@ export function findMysecondWorkspace(startDir: string): string | null {
 }
 
 /**
- * Record the explicit opt-in. Called by `mysecond init` only. Idempotent:
+ * Record the explicit opt-in. Called by `mysecond init` and `mysecond link`. Idempotent:
  * keeps the original `linkedAt` when the marker already exists.
  */
-export function markMysecondWorkspace(rootDir: string, version: string): void {
+export function markMysecondWorkspace(
+  rootDir: string,
+  version: string,
+  via: 'init' | 'link' = 'init'
+): void {
   const path = workspaceMarkerPath(rootDir);
   if (existsSync(path)) return;
   const body = {
     schema_version: 1,
     linkedAt: new Date().toISOString(),
-    linkedBy: `mysecond init (cli ${version})`,
+    linkedBy: `mysecond ${via} (cli ${version})`,
     note: 'This folder opted in to mySecond sync. Delete this file to stop mySecond from syncing here.',
   };
   mkdirSync(dirname(path), { recursive: true });
@@ -96,7 +102,7 @@ export function markMysecondWorkspace(rootDir: string, version: string): void {
 
 export const NOT_A_WORKSPACE_MESSAGE =
   "mysecond: this folder isn't a mySecond workspace, so nothing was synced.\n" +
-  '  To use mySecond here, run `npx @mysecond/cli init` in this folder.\n';
+  '  To use mySecond here, run `mysecond link` (or `npx @mysecond/cli link`) in this folder.\n';
 
 /**
  * Paths the server may NEVER write or delete through the context-file channel,
