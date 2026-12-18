@@ -19,6 +19,30 @@ Your API key comes from `mysecond.ai/activate/complete` after you finish the con
 | `mysecond sync` | Pull the latest context, skills, and agents from mysecond.ai into the workspace. |
 | `mysecond artifact-sync` | Push a changed artifact (skill output, doc, plan) up to mysecond.ai. |
 
+### Which folders sync
+
+Only folders that opted in sync. Running `mysecond init` in a folder writes
+`.claude/mysecond-workspace.json`, and that is the opt-in. Installs made before
+that file existed are recognized by the `customerSlug` or init ledger in
+`.claude/sync-state.json`.
+
+The plugin's hooks fire in every Claude Code project. In any other folder,
+`sync`, `push`, `artifact-sync` and `emit-event` do nothing: they read no
+files, write no files and make no network calls.
+
+Inside a workspace, sync also never:
+
+- creates `CLAUDE.md`, or edits it outside the `<!-- mysecond-start -->` and
+  `<!-- TEAM_OVERRIDE -->` blocks;
+- writes or deletes `CLAUDE.md`, `.claude/settings*.json`, `.env*` or
+  `.mcp.json` through the context channel;
+- overwrites a local file that existed before mySecond first synced it (the
+  cloud copy goes to `.claude/sync-conflicts/` instead);
+- deletes a file it did not create or track.
+
+To stop mySecond syncing a folder, delete `.claude/mysecond-workspace.json`
+(and `.claude/sync-state.json` for an older install).
+
 ## Status
 
 This is the v1.1.0 scaffold. `init`, `sync`, and `artifact-sync` are stubs that exit with a "not yet implemented" message. Real implementations land in:

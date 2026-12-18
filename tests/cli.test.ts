@@ -5,8 +5,9 @@
 // not the TypeScript source, so the build pipeline is exercised too.
 
 import { execFileSync, type ExecFileSyncOptionsWithStringEncoding } from 'node:child_process';
-import { existsSync, readFileSync } from 'node:fs';
-import { dirname, resolve } from 'node:path';
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, writeFileSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { dirname, join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 
 import { describe, it, expect, beforeAll } from 'vitest';
@@ -143,12 +144,28 @@ describe('mysecond CLI shape', () => {
     expect(result.stderr).not.toContain('not yet implemented');
   });
 
-  it('sync without API key exits 1 with invalid-key message', () => {
-    const result = runBin(['sync'], {
-      envOverride: { COMPANION_API_KEY: undefined },
+  it('sync without API key exits 1 with invalid-key message (in an opted-in workspace)', () => {
+    const ws = mkdtempSync(join(tmpdir(), 'mysecond-cli-ws-'));
+    mkdirSync(join(ws, '.claude'), { recursive: true });
+    writeFileSync(join(ws, '.claude', 'mysecond-workspace.json'), '{"schema_version":1}\n');
+    const result = runBin(['sync', '--project-dir', ws], {
+      envOverride: { COMPANION_API_KEY: undefined, HOME: mkdtempSync(join(tmpdir(), 'mysecond-cli-home-')) },
     });
     expect(result.status).toBe(1);
     expect(result.stderr).toContain('Invalid API key');
+  });
+
+  it('sync in a folder that never ran init exits 0 and touches nothing', () => {
+    const other = mkdtempSync(join(tmpdir(), 'mysecond-cli-other-'));
+    writeFileSync(join(other, 'CLAUDE.md'), '# not mySecond\n');
+    const result = runBin(['sync', '--project-dir', other], {
+      envOverride: { COMPANION_API_KEY: 'msd_fake_not_used' },
+    });
+    // (runBin only captures stderr on a non-zero exit; the message itself is
+    // covered in tests/commands/workspace-opt-in.test.ts.)
+    expect(result.status).toBe(0);
+    expect(readFileSync(join(other, 'CLAUDE.md'), 'utf8')).toBe('# not mySecond\n');
+    expect(existsSync(join(other, '.claude'))).toBe(false);
   });
 
   it('artifact-sync exits 0 silently when stdin is empty (best-effort hook)', () => {

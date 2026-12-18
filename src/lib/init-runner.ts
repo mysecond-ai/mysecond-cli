@@ -11,7 +11,8 @@ import type { CommandContext } from './context.js';
 import { getInstallIdWriteError, getOrCreateInstallId } from './device-code.js';
 import { MysecondError } from './errors.js';
 import { isInClaudeCodeContext, WRONG_WINDOW_COPY } from './paste-detect.js';
-import { marketplacesRoot } from './mysecond-paths.js';
+import { isForbiddenProjectDir, marketplacesRoot } from './mysecond-paths.js';
+import { markMysecondWorkspace } from './workspace.js';
 import {
   isStepComplete,
   markStepComplete,
@@ -21,6 +22,9 @@ import {
 import { STEPS, type StepEntry } from './steps/index.js';
 import { runGitignoreGuard } from './steps/step-5b.js';
 import type { StepContext } from './steps/types.js';
+
+// esbuild injects __VERSION__ at build time; vitest defines it from package.json.
+declare const __VERSION__: string;
 
 export async function runInit(ctx: CommandContext): Promise<number> {
   // Wrong-window detection FIRST (§6.9). Before any INSTALL state mutation.
@@ -46,6 +50,19 @@ export async function runInit(ctx: CommandContext): Promise<number> {
 
   // Load state (or empty defaults).
   const state = readSyncState(ctx.rootDir);
+
+  // Explicit opt-in: running `mysecond init` in this folder is what makes it
+  // a mySecond workspace. sync / push / artifact-sync / emit-event refuse to
+  // run anywhere this marker (or legacy init state) is absent. Skipped on
+  // --dry-run (no mutations) and on forbidden roots (step 1 rejects those).
+  if (!ctx.dryRun && !isForbiddenProjectDir(ctx.rootDir)) {
+    try {
+      markMysecondWorkspace(ctx.rootDir, __VERSION__);
+    } catch {
+      // Best-effort: legacy init state (customerSlug / step ledger) also
+      // counts as opt-in, so a failed marker write never strands an install.
+    }
+  }
 
   // CTO BLOCKING-1: install funnel telemetry. Fire-and-forget — never block
   // install on telemetry. Slug may not be known yet (comes from env or step 4),

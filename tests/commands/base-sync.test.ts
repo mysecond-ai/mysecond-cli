@@ -22,9 +22,11 @@ import type { CommandContext } from '../../src/lib/context.js';
 import { writeSyncState, type SyncState } from '../../src/lib/sync-state.js';
 import { shortHash } from '../../src/lib/files.js';
 import { readInstallState, getInstallStatePath } from '../../src/lib/install-state.js';
+import { optInWorkspace } from '../helpers/workspace.js';
 
 function tmpProject(): string {
   const root = mkdtempSync(join(tmpdir(), 'mysecond-base-sync-'));
+  optInWorkspace(root);
   mkdirSync(join(root, '.claude'), { recursive: true });
   return root;
 }
