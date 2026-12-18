@@ -112,7 +112,7 @@ describe('plugin-refresh nudge — end-to-end via runSync', () => {
 
   it('reports the installed contract version AND emits the nudge when the server reports a newer one', async () => {
     const root = tmpProject();
-    seedState(root, { installedPluginContractVersion: '1' });
+    seedState(root, { customerSlug: 'acme', installedPluginContractVersion: '1' });
     fetchMock.mockResolvedValueOnce(
       jsonResponse(cliSyncBody({ latest_plugin_contract_version: '2' })),
     );
@@ -126,6 +126,17 @@ describe('plugin-refresh nudge — end-to-end via runSync', () => {
     // (b) the nudge reached STDOUT (the channel Claude relays at session start).
     expect(stdoutBuf).toContain('an update to your PM OS is ready');
     expect(stdoutBuf).toContain('plugin-refresh --force-update');
+  });
+
+  it('stays silent for a public-plugin folder that never ran init (the /mysecond trial path)', async () => {
+    const root = tmpProject();
+    seedState(root, { customerSlug: null, installedPluginContractVersion: null });
+    fetchMock.mockResolvedValueOnce(
+      jsonResponse(cliSyncBody({ latest_plugin_contract_version: '2' })),
+    );
+
+    await runSync([], ctx(root));
+    expect(stdoutBuf).not.toContain('an update to your PM OS is ready');
   });
 
   it('stays silent when already on the latest contract version', async () => {
