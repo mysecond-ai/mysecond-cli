@@ -297,6 +297,20 @@ describe('Workstream H — base plugin update sync', () => {
       expect(pushes()).toEqual([]);
     });
 
+    it('are not pushed back when the sync that sent them stops partway', async () => {
+      const root = tmpProject();
+      seedState(root);
+      // A folder where a workflow file should go makes that later write throw.
+      mkdirSync(join(root, 'workflows/blocked.md'), { recursive: true });
+      mkdirSync(join(root, '.claude/workflows/blocked.md'), { recursive: true });
+      fetchMock.mockImplementation(
+        respond({ ...custom, custom_workflows: [{ file_path: 'blocked.md', content: '# x' }] }),
+      );
+      await expect(runSync([], ctx(root))).rejects.toThrow();
+      await runPushOnly(ctx(root));
+      expect(pushes()).toEqual([]);
+    });
+
     it('still pushes a tool the customer wrote in the same folder', async () => {
       const root = tmpProject();
       seedState(root);

@@ -1159,6 +1159,10 @@ export async function runSync(
     if (syncCompanionFile(paths.agentsDir, file)) summary.agentsUpdated++;
     recordDownSyncedCustom(ctx, state, '.claude/agents', file);
   }
+  // Save the record now. If a later step throws (say, a locked file), the
+  // end-of-turn push reads state from disk and would otherwise still take
+  // these files for the user's own and upload them.
+  if (customSkills.length + customAgents.length > 0) writeSyncState(ctx.rootDir, state);
   for (const file of customWorkflows) {
     if (syncCompanionFile(paths.workflowsDir, file)) summary.workflowsUpdated++;
   }
