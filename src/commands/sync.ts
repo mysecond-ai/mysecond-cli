@@ -471,19 +471,36 @@ function silentSyncOpts(ctx: CommandContext): { timeoutMs?: number } {
   return ctx.silent ? { timeoutMs: SILENT_SYNC_TIMEOUT_MS } : {};
 }
 
+// Up-sync filter shared by SessionStart (runSync) and the Stop hook
+// (runPushOnly). A path we've pushed before is pushed again whenever it
+// changes. A path we've never pushed is skipped when its content is exactly
+// what the server holds (the down-sync just wrote it): without that, a first
+// sync in a fresh folder pushes every file it just downloaded straight back
+// (seen 2026-12-18: "19 artifacts pushed" in an empty folder).
+function needsPush(
+  state: SyncState,
+  lastPushed: { hash: string } | undefined,
+  filePath: string,
+  currentHash: string
+): boolean {
+  if (lastPushed) return lastPushed.hash !== currentHash;
+  return state.files[filePath]?.serverContentHash !== currentHash;
+}
+
 async function upSyncArtifacts(
   ctx: CommandContext,
   state: SyncState
 ): Promise<number> {
   const artifacts = scanArtifacts(ctx.rootDir);
   const toSync = artifacts.filter((a) => {
-    const last = state.artifacts[a.file_path];
-    return !last || last.hash !== a.current_hash;
+    return needsPush(state, state.artifacts[a.file_path], a.file_path, a.current_hash);
   });
   if (toSync.length === 0) return 0;
 
   const result = await artifactsSync(ctx, toSync, silentSyncOpts(ctx));
-  if (result.synced > 0) {
+  // The artifacts response carries only { synced }: record only on a full
+  // accept, as runPushOnly does, so a rejected file is retried next time.
+  if (result.synced >= toSync.length) {
     const now = new Date().toISOString();
     for (const a of toSync) {
       state.artifacts[a.file_path] = { hash: a.current_hash, pushedAt: now };
@@ -498,13 +515,14 @@ async function upSyncContextFiles(
 ): Promise<number> {
   const files = scanContextFiles(ctx.rootDir);
   const toSync = files.filter((f) => {
-    const last = state.contextFiles[f.file_path];
-    return !last || last.hash !== f.current_hash;
+    return needsPush(state, state.contextFiles[f.file_path], f.file_path, f.current_hash);
   });
   if (toSync.length === 0) return 0;
 
   const result = await contextFilesPush(ctx, toSync, silentSyncOpts(ctx));
-  if (result.synced > 0 || result.skipped > 0) {
+  // Record only on a clean accept, as runPushOnly does: a rejected file
+  // recorded as pushed would never be retried.
+  if ((result.errors?.length ?? 0) === 0 && (result.synced > 0 || result.skipped > 0)) {
     const now = new Date().toISOString();
     for (const f of toSync) {
       state.contextFiles[f.file_path] = { hash: f.current_hash, pushedAt: now };
@@ -927,8 +945,7 @@ export async function runPushOnly(ctx: CommandContext): Promise<number> {
   try {
     const artifacts = scanArtifacts(ctx.rootDir);
     const toSync = artifacts.filter((a) => {
-      const last = state.artifacts[a.file_path];
-      return !last || last.hash !== a.current_hash;
+      return needsPush(state, state.artifacts[a.file_path], a.file_path, a.current_hash);
     });
     if (toSync.length > 0) {
       const res = await artifactsSync(ctx, toSync, opts);
@@ -961,8 +978,7 @@ export async function runPushOnly(ctx: CommandContext): Promise<number> {
   try {
     const files = scanContextFiles(ctx.rootDir);
     const toSync = files.filter((f) => {
-      const last = state.contextFiles[f.file_path];
-      return !last || last.hash !== f.current_hash;
+      return needsPush(state, state.contextFiles[f.file_path], f.file_path, f.current_hash);
     });
     if (toSync.length > 0) {
       const res = await contextFilesPush(ctx, toSync, opts);
