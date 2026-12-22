@@ -2,7 +2,7 @@
 // push local artifacts back up. EDD §5.
 
 import { existsSync, readFileSync, writeFileSync } from 'node:fs';
-import { join } from 'node:path';
+import { join, posix } from 'node:path';
 
 import {
   cliSync,
@@ -175,6 +175,26 @@ function syncCompanionFile(baseDir: string, file: CompanionFile): boolean {
   const local = readLocalFile(baseDir, file.file_path);
   if (local === file.content) return false;
   return writeLocalFile(baseDir, file.file_path, file.content);
+}
+
+// Record a custom_* file the server just sent, so the catch-up sweep in this
+// same run doesn't take it for something the customer wrote and push it
+// straight back as a "team tool". Recorded only when the file on disk really
+// holds the server's content. `dir` is the POSIX project-relative folder, to
+// match the paths scanCustoms emits.
+function recordDownSyncedCustom(
+  ctx: CommandContext,
+  state: SyncState,
+  dir: '.claude/skills' | '.claude/agents',
+  file: CompanionFile
+): void {
+  const path = posix.normalize(`${dir}/${file.file_path.replace(/\\/g, '/')}`);
+  if (!path.startsWith(`${dir}/`)) return;
+  const hash = shortHash(file.content);
+  const local = readLocalFile(ctx.rootDir, path);
+  if (local === null || shortHash(local) !== hash) return;
+  if (state.customs[path]?.hash === hash) return;
+  state.customs[path] = { hash, pushedAt: new Date().toISOString() };
 }
 
 // Where sync keeps a customer's copy of a base file before overwriting it
@@ -1133,10 +1153,16 @@ export async function runSync(
 
   for (const file of customSkills) {
     if (syncCompanionFile(paths.skillsDir, file)) summary.skillsUpdated++;
+    recordDownSyncedCustom(ctx, state, '.claude/skills', file);
   }
   for (const file of customAgents) {
     if (syncCompanionFile(paths.agentsDir, file)) summary.agentsUpdated++;
+    recordDownSyncedCustom(ctx, state, '.claude/agents', file);
   }
+  // Save the record now. If a later step throws (say, a locked file), the
+  // end-of-turn push reads state from disk and would otherwise still take
+  // these files for the user's own and upload them.
+  if (customSkills.length + customAgents.length > 0) writeSyncState(ctx.rootDir, state);
   for (const file of customWorkflows) {
     if (syncCompanionFile(paths.workflowsDir, file)) summary.workflowsUpdated++;
   }
