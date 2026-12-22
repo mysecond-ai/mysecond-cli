@@ -60,6 +60,15 @@ import {
   type SyncStateArtifactEntry,
   type SyncStateContextEntry,
 } from '../lib/sync-state.js';
+import {
+  NOT_A_WORKSPACE_MESSAGE,
+  isMysecondWorkspace,
+  isProtectedSyncPath,
+  migrateLegacyWorkspace,
+} from '../lib/workspace.js';
+
+// esbuild injects __VERSION__ at build time; vitest defines it from package.json.
+declare const __VERSION__: string;
 
 const TEAM_OVERRIDE_START = '<!-- TEAM_OVERRIDE:START -->';
 const TEAM_OVERRIDE_END = '<!-- TEAM_OVERRIDE:END -->';
@@ -402,11 +411,18 @@ export function regenerateMysecondBlock(
   return true;
 }
 
-function mergeClaudeMdOverride(claudeMdPath: string, override: string): void {
-  let base = '';
-  if (existsSync(claudeMdPath)) {
-    base = readFileSync(claudeMdPath, 'utf8');
-  }
+// Splice the team override into CLAUDE.md. Never creates CLAUDE.md, and never
+// edits one that mySecond doesn't already own a block in: the file must carry
+// the init-written `<!-- mysecond-start -->` block or an earlier
+// TEAM_OVERRIDE block. Everything outside those markers is left byte-for-byte
+// as the customer wrote it. Returns true only when it wrote.
+export function mergeClaudeMdOverride(claudeMdPath: string, override: string): boolean {
+  if (!existsSync(claudeMdPath)) return false;
+  const base = readFileSync(claudeMdPath, 'utf8');
+  const ownsBlock =
+    (base.includes(CLAUDE_MD_MARKER_START) && base.includes(CLAUDE_MD_MARKER_END)) ||
+    (base.includes(TEAM_OVERRIDE_START) && base.includes(TEAM_OVERRIDE_END));
+  if (!ownsBlock) return false;
 
   const startIdx = base.indexOf(TEAM_OVERRIDE_START);
   const endIdx = base.indexOf(TEAM_OVERRIDE_END);
@@ -423,7 +439,9 @@ function mergeClaudeMdOverride(claudeMdPath: string, override: string): void {
     next = `${base}${separator}${block}\n`;
   }
 
+  if (next === base) return false;
   writeFileSync(claudeMdPath, next);
+  return true;
 }
 
 // Timeout opts for SessionStart-context up-syncs. Silent mode = fast-fail at
@@ -872,6 +890,9 @@ export async function runPushOnly(ctx: CommandContext): Promise<number> {
   // nothing without a credential" claim). Guard BEFORE any scan: when there
   // is no one to send to, workspace contents are never even read.
   if (ctx.apiKey.length === 0) return 0;
+  // Opt-in gate: the Stop hook fires in every project once the plugin is
+  // installed. Outside a mySecond workspace, read nothing and send nothing.
+  if (!isMysecondWorkspace(ctx.rootDir)) return 0;
 
   const state = readSyncState(ctx.rootDir);
   const installState = readInstallState(ctx.rootDir);
@@ -988,6 +1009,19 @@ export async function runSync(
   _args: readonly string[],
   ctx: CommandContext
 ): Promise<number> {
+  // Opt-in gate FIRST — before credentials, settings.json, or any network.
+  // The SessionStart hook runs `mysecond sync` in every project once the
+  // plugin is installed, and the machine-wide credentials file gives every
+  // folder a token. Only folders where `mysecond init` ran may sync. Silent
+  // (hook) runs exit 0 without a word so unrelated projects see nothing.
+  if (!isMysecondWorkspace(ctx.rootDir)) {
+    if (!ctx.silent) process.stderr.write(NOT_A_WORKSPACE_MESSAGE);
+    return 0;
+  }
+  // A folder that qualified through pre-gate sync state (e.g. a plugin
+  // `/mysecond` trial that never ran init) gets its marker now, once.
+  if (!ctx.dryRun) migrateLegacyWorkspace(ctx.rootDir, __VERSION__);
+
   if (ctx.apiKey.length === 0) {
     throw MysecondError.invalidApiKey('COMPANION_API_KEY not set');
   }
@@ -1078,12 +1112,19 @@ export async function runSync(
   // <rootDir>/work/...  (regression introduced when the API started serving
   // work/* and decisions/* alongside context/*).
   for (const file of contextFiles) {
+    // CLAUDE.md, settings and env files are never written from the context
+    // channel, whatever the server sends.
+    if (isProtectedSyncPath(file.file_path)) continue;
     const localContent = readLocalFile(ctx.rootDir, file.file_path);
     const outcome = resolveConflict({ file, localContent, syncState: state, ctx });
     tally(summary, outcome);
   }
 
   for (const filePath of deletedPaths) {
+    // Only delete files this sync created or tracked — never a file the
+    // customer had before mySecond, and never a protected path.
+    if (isProtectedSyncPath(filePath)) continue;
+    if (!state.files[filePath]) continue;
     if (deleteLocalFile(ctx.rootDir, filePath)) {
       delete state.files[filePath];
       summary.deleted++;
@@ -1156,8 +1197,9 @@ export async function runSync(
   }
 
   if (claudeMdOverride) {
-    mergeClaudeMdOverride(paths.claudeMdPath, claudeMdOverride);
-    summary.claudeMdUpdated = true;
+    if (mergeClaudeMdOverride(paths.claudeMdPath, claudeMdOverride)) {
+      summary.claudeMdUpdated = true;
+    }
   }
 
   // Workstream B Phase 2, Track C: re-generate the mysecond block from the

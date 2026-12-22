@@ -16,8 +16,37 @@ Your API key comes from `mysecond.ai/activate/complete` after you finish the con
 | Command | Purpose |
 |---|---|
 | `mysecond init` | Install the PM OS into the current Claude Code workspace. Idempotent and resumable. |
+| `mysecond link` | Opt this folder in to sync without a full init (used by the plugin's `/mysecond` login). |
+| `mysecond unlink` | Stop mySecond syncing this folder. |
 | `mysecond sync` | Pull the latest context, skills, and agents from mysecond.ai into the workspace. |
 | `mysecond artifact-sync` | Push a changed artifact (skill output, doc, plan) up to mysecond.ai. |
+
+### Which folders sync
+
+Only folders that opted in sync. Running `mysecond init` or `mysecond link` in
+a folder writes `.claude/mysecond-workspace.json`, and that is the opt-in. The
+plugin's `/mysecond` sign-in runs `link` for you.
+
+Folders that already synced before this rule (v1.13) keep syncing: a completed
+pull recorded in `.claude/sync-state.json` (or an older `init` install) counts,
+and the next sync writes the marker for them.
+
+The plugin's hooks fire in every Claude Code project. In any other folder,
+`sync`, `push`, `artifact-sync` and `emit-event` do nothing: they read no
+files, write no files and make no network calls.
+
+Inside a workspace, sync also never:
+
+- creates `CLAUDE.md`, or edits it outside the `<!-- mysecond-start -->` and
+  `<!-- TEAM_OVERRIDE -->` blocks;
+- writes or deletes `CLAUDE.md`, `.claude/settings*.json`, `.env*` or
+  `.mcp.json` through the context channel;
+- replaces a local file without first saving your copy to
+  `.claude/sync-conflicts/`;
+- deletes a file it did not create or track.
+
+To stop mySecond syncing a folder, run `mysecond unlink` there. It changes no
+other file, and `mysecond link` undoes it.
 
 ## Status
 

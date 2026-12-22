@@ -1,6 +1,8 @@
 // @mysecond/cli — entry point. Parses global flags, builds CommandContext, dispatches.
 
 import { runInit } from './commands/init.js';
+import { runLink } from './commands/link.js';
+import { runUnlink } from './commands/unlink.js';
 import { runPushOnly, runSync } from './commands/sync.js';
 import { runArtifactSync } from './commands/artifact-sync.js';
 import { runEmitEvent } from './commands/emit-event.js';
@@ -25,6 +27,16 @@ const SUBCOMMANDS: readonly Subcommand[] = [
     name: 'init',
     summary: 'Install your mySecond PM OS into the current Claude Code workspace.',
     run: runInit,
+  },
+  {
+    name: 'link',
+    summary: 'Opt this folder in to mySecond sync (init does this too). Nothing syncs in a folder that is not linked.',
+    run: runLink,
+  },
+  {
+    name: 'unlink',
+    summary: 'Stop mySecond syncing this folder. Changes nothing else; `link` turns it back on.',
+    run: runUnlink,
   },
   {
     name: 'sync',

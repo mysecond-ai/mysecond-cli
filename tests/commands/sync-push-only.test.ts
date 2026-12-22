@@ -15,9 +15,11 @@ import { runPushOnly, runSync } from '../../src/commands/sync.js';
 import { shortHash } from '../../src/lib/files.js';
 import { buildContext, parseGlobalFlags, type CommandContext } from '../../src/lib/context.js';
 import { installFakeHome, type FakeHome } from '../helpers/fake-home.js';
+import { optInWorkspace } from '../helpers/workspace.js';
 
 function tmpProject(): string {
   const root = mkdtempSync(join(tmpdir(), 'mysecond-push-only-'));
+  optInWorkspace(root);
   mkdirSync(join(root, '.claude'), { recursive: true });
   return root;
 }

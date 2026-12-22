@@ -3,7 +3,7 @@
 
 import { readFileSync } from 'node:fs';
 import { homedir } from 'node:os';
-import { join } from 'node:path';
+import { join, resolve } from 'node:path';
 
 import { projectHash } from './project-hash.js';
 
@@ -237,6 +237,10 @@ export function isForbiddenProjectDir(absolutePath: string): boolean {
   // Reject project-dir == any of these home-dotfile / mysecond-managed roots.
   // Note: we DO allow project-dir to be a child of these (extremely unusual but
   // not our problem); we only block the literal root match.
+  // The home folder itself is never a workspace: a sync there would put
+  // mySecond skills in ~/.claude/skills (user scope, loaded in every project)
+  // and the hooks would treat every project under ~ as mySecond's.
+  if (resolve(absolutePath) === resolve(home)) return true;
   if (absolutePath === join(home, '.ssh')) return true;
   if (absolutePath === join(home, '.claude')) return true;
   if (absolutePath === mysecondHome()) return true;
