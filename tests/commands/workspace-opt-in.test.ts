@@ -210,6 +210,20 @@ describe('isMysecondWorkspace — explicit opt-in only', () => {
     ]) {
       expect(isProtectedSyncPath(p), p).toBe(true);
     }
+    // Spellings that normalize to a protected file before the write.
+    for (const p of [
+      '.claude//settings.json',
+      '.claude/./settings.json',
+      './.claude/settings.json',
+      '.claude/./mysecond-workspace.json',
+      'context/../CLAUDE.md',
+      '.claude\\settings.json',
+      'CLAUDE.md.',
+      'CLAUDE.md ',
+      '.CLAUDE/Settings.json',
+    ]) {
+      expect(isProtectedSyncPath(p), p).toBe(true);
+    }
     for (const p of ['context/company.md', 'work/specs/outputs/prd-x.md', 'decisions/0001.md']) {
       expect(isProtectedSyncPath(p), p).toBe(false);
     }
@@ -460,6 +474,33 @@ describe('`mysecond link` — opt-in without init (plugin /mysecond login flow)'
       expect(await runLink([], ctx(dotClaude))).toBe(1);
       expect(isMysecondWorkspace(dotClaude)).toBe(false);
     }
+  });
+
+  it('refuses to link the home folder, and a marker there never counts', async () => {
+    const { runLink } = await import('../../src/commands/link.js');
+    const home = process.env.HOME!;
+    if (homedir() === home) {
+      expect(await runLink([], ctx(home))).toBe(1);
+      expect(existsSync(workspaceMarkerPath(home))).toBe(false);
+      // Even a hand-written marker in ~ is ignored, so projects under ~ stay quiet.
+      markMysecondWorkspace(home, 'test', 'link');
+      expect(isMysecondWorkspace(home)).toBe(false);
+      const sub = join(home, 'side-project');
+      mkdirSync(sub, { recursive: true });
+      expect(findMysecondWorkspace(sub)).toBeNull();
+    }
+  });
+
+  it('`unlink` in a subfolder wins over a linked parent', async () => {
+    const { runUnlink } = await import('../../src/commands/unlink.js');
+    const parent = tmp('parent');
+    optInWorkspace(parent);
+    const sub = join(parent, 'nested');
+    mkdirSync(sub, { recursive: true });
+    expect(findMysecondWorkspace(sub)).toBe(parent);
+    expect(await runUnlink([], ctx(sub))).toBe(0);
+    expect(findMysecondWorkspace(sub)).toBeNull();
+    expect(findMysecondWorkspace(join(sub, 'deeper'))).toBeNull();
   });
 });
 

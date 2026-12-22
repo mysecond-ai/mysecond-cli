@@ -31,7 +31,7 @@
 
 import { existsSync, mkdirSync, readFileSync } from 'node:fs';
 import { homedir } from 'node:os';
-import { dirname, join, resolve } from 'node:path';
+import { dirname, join, posix, resolve } from 'node:path';
 
 import { atomicWriteFile } from './atomic-write.js';
 import { projectPaths } from './files.js';
@@ -88,6 +88,8 @@ function hasLegacyEvidence(rootDir: string): boolean {
  * marker at all) legacy sync state. An opted-out marker always wins.
  */
 export function isMysecondWorkspace(rootDir: string): boolean {
+  // Never the home folder, even with a marker (see isForbiddenProjectDir).
+  if (resolve(rootDir) === resolve(homedir())) return false;
   const marker = readMarker(rootDir);
   if (marker !== 'absent') return marker === 'linked';
   return hasLegacyEvidence(rootDir);
@@ -141,6 +143,9 @@ export function findMysecondWorkspace(startDir: string): string | null {
   let dir = resolve(startDir);
   for (;;) {
     if (isMysecondWorkspace(dir)) return dir;
+    // An opted-out folder stops the walk: `mysecond unlink` in a subfolder
+    // wins over a linked parent.
+    if (readMarker(dir) === 'opted-out') return null;
     const parent = dirname(dir);
     if (parent === dir) return null;
     dir = parent;
@@ -176,12 +181,21 @@ export const NOT_A_WORKSPACE_MESSAGE =
  * secrets. Compared on the POSIX, case-folded path.
  */
 export function isProtectedSyncPath(filePath: string): boolean {
-  const p = filePath.replace(/\\/g, '/').replace(/^\.\//, '').toLowerCase();
-  const base = p.split('/').pop() ?? p;
+  // Normalize the way safePath does before writing, so `.claude//settings.json`
+  // or `.claude/./settings.json` can't slip past the checks below.
+  const p = posix
+    .normalize(filePath.replace(/\\/g, '/'))
+    .replace(/^(\.\/)+/, '')
+    .replace(/\/+$/, '')
+    .toLowerCase();
+  // Windows drops trailing dots and spaces from names (`CLAUDE.md.` is CLAUDE.md).
+  const segments = p.split('/').map((seg) => (seg === '.' || seg === '..' ? seg : seg.replace(/[. ]+$/, '')));
+  const base = segments[segments.length - 1] ?? p;
   if (base === 'claude.md' || base === 'claude.local.md' || base === 'agents.md') return true;
   if (base === '.env' || base.startsWith('.env.')) return true;
   if (base === '.mcp.json') return true;
-  if (p.startsWith('.claude/settings')) return true;
-  if (p === '.claude/sync-state.json' || p === '.claude/mysecond-workspace.json') return true;
+  if (segments[0] === '.claude' && (segments[1] ?? '').startsWith('settings')) return true;
+  const rel = segments.join('/');
+  if (rel === '.claude/sync-state.json' || rel === '.claude/mysecond-workspace.json') return true;
   return false;
 }
