@@ -300,9 +300,12 @@ describe('Workstream H — base plugin update sync', () => {
     it('are not pushed back when the sync that sent them stops partway', async () => {
       const root = tmpProject();
       seedState(root);
+      // One good sync first: with an empty install-state the flood guard would
+      // hold these files back anyway, and hide the bug.
+      fetchMock.mockImplementation(respond({}));
+      await runSync([], ctx(root));
       // A folder where a workflow file should go makes that later write throw.
       mkdirSync(join(root, 'workflows/blocked.md'), { recursive: true });
-      mkdirSync(join(root, '.claude/workflows/blocked.md'), { recursive: true });
       fetchMock.mockImplementation(
         respond({ ...custom, custom_workflows: [{ file_path: 'blocked.md', content: '# x' }] }),
       );
