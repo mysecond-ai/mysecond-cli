@@ -10,11 +10,11 @@
 // so Claude sees them as session-start context and can mention them to the
 // customer. TTY (terminal) keeps stderr where it's visible directly.
 
-import { existsSync, mkdirSync } from 'node:fs';
+import { mkdirSync } from 'node:fs';
 import { join } from 'node:path';
 
 import type { CommandContext } from './context.js';
-import { projectPaths, sha256, shortHash, writeLocalFile } from './files.js';
+import { projectPaths, sha256, writeLocalFile } from './files.js';
 import type { ContextFile } from './payload.js';
 import type { SyncState } from './sync-state.js';
 
@@ -109,26 +109,6 @@ export function resolveConflict(input: SyncContextFileInput): ConflictOutcome {
       recordSyncedFile(syncState, file.file_path, localContent, file.current_hash, nowIso);
     }
     return { kind: 'unchanged' };
-  }
-
-  // A file that was already on disk before mySecond ever synced it (no
-  // sync-state baseline) and differs from the cloud copy is the customer's
-  // own file. Never overwrite it, under ANY strategy: keep it, save the cloud
-  // version beside it once (content-addressed, so repeat syncs don't pile up
-  // copies or repeat the notice), and leave it untracked so it stays this way.
-  if (isFirstSeen && localContent !== null && cloudChanged) {
-    const safeName = file.file_path.replace(/[^A-Za-z0-9._-]+/g, '_');
-    const copyName = `${safeName}-cloud-${shortHash(file.content)}.md`;
-    const copyPath = join(conflictsDir, copyName);
-    if (!existsSync(copyPath)) {
-      mkdirSync(conflictsDir, { recursive: true });
-      writeLocalFile(conflictsDir, copyName, file.content);
-      emitNotice(
-        `${file.file_path} already existed locally — kept your file. mySecond's version saved to ${copyPath}`,
-        ctx
-      );
-    }
-    return { kind: 'conflict-skipped' };
   }
 
   if (cloudChanged && !localChanged) {

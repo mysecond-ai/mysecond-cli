@@ -41,8 +41,8 @@ Inside a workspace, sync also never:
   `<!-- TEAM_OVERRIDE -->` blocks;
 - writes or deletes `CLAUDE.md`, `.claude/settings*.json`, `.env*` or
   `.mcp.json` through the context channel;
-- overwrites a local file that existed before mySecond first synced it (the
-  cloud copy goes to `.claude/sync-conflicts/` instead);
+- replaces a local file without first saving your copy to
+  `.claude/sync-conflicts/`;
 - deletes a file it did not create or track.
 
 To stop mySecond syncing a folder, run `mysecond unlink` there. It changes no

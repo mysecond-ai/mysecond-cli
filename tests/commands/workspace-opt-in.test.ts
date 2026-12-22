@@ -12,8 +12,9 @@
 //      make no network call and write nothing.
 //   3. Inside a workspace, sync never creates or rewrites CLAUDE.md outside the
 //      mySecond-marked blocks, never writes or deletes CLAUDE.md / settings via
-//      the context channel, never overwrites a pre-existing local context/ file,
-//      and never deletes a file it didn't track.
+//      the context channel, never loses a pre-existing local file (it is backed
+//      up before the workspace copy lands), and never deletes a file it didn't
+//      track.
 
 import {
   existsSync,
@@ -358,24 +359,22 @@ describe('inside a workspace: sync never clobbers the customer\'s own files', ()
     expect(settings).not.toBe('{"hooks":{}}');
   });
 
-  it('keeps a pre-existing local context file under cloud-wins and saves the cloud copy beside it', async () => {
+  it('a pre-existing local context file is never lost: it is saved before the workspace copy lands', async () => {
+    // Inside an opted-in workspace the team's version is used (the /mysecond
+    // flow tells the user so), and the user's own copy is kept in
+    // .claude/sync-conflicts/.
     const root = workspace();
     mkdirSync(join(root, 'context'), { recursive: true });
     writeFileSync(join(root, 'context/company.md'), OTHER_COMPANY_MD);
     serveSync({ context_files: [cloudFile('context/company.md', '# mySecond company\n')] });
 
     expect(await runSync([], ctx(root, { strategy: 'cloud-wins' }))).toBe(0);
-    expect(readFileSync(join(root, 'context/company.md'), 'utf8')).toBe(OTHER_COMPANY_MD);
+    expect(readFileSync(join(root, 'context/company.md'), 'utf8')).toBe('# mySecond company\n');
     const copies = readdirSync(join(root, '.claude/sync-conflicts'));
     expect(copies).toHaveLength(1);
     expect(readFileSync(join(root, '.claude/sync-conflicts', copies[0]!), 'utf8')).toBe(
-      '# mySecond company\n'
+      OTHER_COMPANY_MD
     );
-
-    // A second sync neither overwrites it nor piles up another copy.
-    expect(await runSync([], ctx(root, { strategy: 'cloud-wins' }))).toBe(0);
-    expect(readFileSync(join(root, 'context/company.md'), 'utf8')).toBe(OTHER_COMPANY_MD);
-    expect(readdirSync(join(root, '.claude/sync-conflicts'))).toHaveLength(1);
   });
 
   it('never deletes CLAUDE.md or a file sync did not create', async () => {
