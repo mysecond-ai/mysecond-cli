@@ -17,7 +17,7 @@ import { join } from 'node:path';
 
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
-import { runSync } from '../../src/commands/sync.js';
+import { runPushOnly, runSync } from '../../src/commands/sync.js';
 import type { CommandContext } from '../../src/lib/context.js';
 import { writeSyncState, type SyncState } from '../../src/lib/sync-state.js';
 import { shortHash } from '../../src/lib/files.js';
@@ -249,6 +249,73 @@ describe('Workstream H — base plugin update sync', () => {
     expect(allOut).not.toContain('customized');
     expect(allOut).not.toContain('skipped');
     writeSpy.mockRestore();
+  });
+
+  // Dec 2026 Mac run: a brand-new learner's first sync said "19 team tool(s)
+  // shared". They were custom_* files the server had just sent down.
+  describe('custom_* files the server just sent', () => {
+    const pushes = () =>
+      fetchMock.mock.calls
+        .filter((c) => String(c[0]).includes('/api/companion/files'))
+        .flatMap((c) => JSON.parse(String((c[1] as RequestInit).body)).files as Array<{ file_path: string }>)
+        .map((f) => f.file_path);
+    const base = [{ file_path: '.claude/skills/prd/SKILL.md', content: '# prd', current_hash: shortHash('# prd') }];
+    const respond = (custom: object) => (url: unknown) =>
+      Promise.resolve(
+        String(url).includes('/cli-sync')
+          ? jsonResponse({
+              context_files: [],
+              custom_skills: [],
+              custom_agents: [],
+              custom_workflows: [],
+              ...custom,
+              base_plugin_version: SHA_NEW,
+              base_skills: base,
+              syncedAt: new Date().toISOString(),
+            })
+          : jsonResponse({ synced: 1, skipped: 0, errors: [] }),
+      );
+    const custom = {
+      custom_skills: [{ file_path: 'team-brief/SKILL.md', content: '# team brief' }],
+      custom_agents: [{ file_path: 'cto-reviewer.md', content: '# CTO' }],
+    };
+
+    it('are written but never pushed back or reported as team tools', async () => {
+      const root = tmpProject();
+      seedState(root);
+      fetchMock.mockImplementation(respond(custom));
+      const out = vi.spyOn(process.stdout, 'write').mockImplementation(() => true);
+      try {
+        await runSync([], ctx(root));
+        await runSync([], ctx(root));
+        expect(out.mock.calls.join('')).not.toContain('team tool');
+      } finally {
+        out.mockRestore();
+      }
+      expect(readFileSync(join(root, '.claude/agents/cto-reviewer.md'), 'utf8')).toBe('# CTO');
+      expect(existsSync(join(root, '.claude/skills/team-brief/SKILL.md'))).toBe(true);
+      expect(pushes()).toEqual([]);
+    });
+
+    it('still pushes a tool the customer wrote in the same folder', async () => {
+      const root = tmpProject();
+      seedState(root);
+      mkdirSync(join(root, '.claude/agents'), { recursive: true });
+      writeFileSync(join(root, '.claude/agents/my-cfo.md'), '# My CFO');
+      fetchMock.mockImplementation(respond(custom));
+      await runSync([], ctx(root));
+      expect(pushes()).toEqual(['.claude/agents/my-cfo.md']);
+    });
+
+    it('pushes a later edit to a sent file from the end-of-turn push', async () => {
+      const root = tmpProject();
+      seedState(root);
+      fetchMock.mockImplementation(respond(custom));
+      await runSync([], ctx(root));
+      writeFileSync(join(root, '.claude/agents/cto-reviewer.md'), '# CTO, edited');
+      await runPushOnly(ctx(root));
+      expect(pushes()).toEqual(['.claude/agents/cto-reviewer.md']);
+    });
   });
 
   it('omits base sync entirely when server response has no base_* arrays (client up to date)', async () => {
