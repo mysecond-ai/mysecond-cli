@@ -16,13 +16,21 @@
 // Every sync/push/event path checks this first and does nothing — no reads of
 // workspace files, no writes, no network — anywhere else.
 //
-// Legacy installs (init ran before this marker existed) are recognized by the
-// fields only `mysecond init` ever writes into `.claude/sync-state.json`:
-// `customerSlug` (step 4) or a non-empty `initCompletedSteps` ledger. A
-// sync-state.json written by the old, ungated `mysecond sync` in a stray
-// folder has neither, so it does NOT count as an opt-in.
+// Folders that already synced before this gate existed keep syncing, so no
+// customer's workspace goes quiet on upgrade. That covers:
+//   - `init` installs: `customerSlug` (step 4) or a non-empty
+//     `initCompletedSteps` ledger in `.claude/sync-state.json`;
+//   - plugin `/mysecond` installs, which never run init: a completed pull
+//     (`lastSyncedAt`, written only at the end of a successful full sync —
+//     never by `push` or `artifact-sync`). Since the gate, a full sync only
+//     ever runs in an opted-in folder, so this can't grandfather new folders.
+// On first sight such a folder gets the marker written (`linkedBy: migrated`),
+// making the opt-in explicit. Folders the OLD ungated sync polluted look the
+// same, so `mysecond unlink` writes an opted-out marker, which always wins.
+// The home directory never counts without an explicit `link`/`init`.
 
 import { existsSync, mkdirSync, readFileSync } from 'node:fs';
+import { homedir } from 'node:os';
 import { dirname, join, resolve } from 'node:path';
 
 import { atomicWriteFile } from './atomic-write.js';
@@ -34,23 +42,39 @@ export function workspaceMarkerPath(rootDir: string): string {
   return join(rootDir, WORKSPACE_MARKER_REL);
 }
 
-function hasMarker(rootDir: string): boolean {
-  return existsSync(workspaceMarkerPath(rootDir));
+type MarkerState = 'absent' | 'linked' | 'opted-out';
+
+function readMarker(rootDir: string): MarkerState {
+  const path = workspaceMarkerPath(rootDir);
+  if (!existsSync(path)) return 'absent';
+  try {
+    const parsed = JSON.parse(readFileSync(path, 'utf8')) as { opted_out?: unknown };
+    return parsed.opted_out === true ? 'opted-out' : 'linked';
+  } catch {
+    // Present but unreadable: someone put it there on purpose. Treat as linked
+    // (the conservative read for an explicit file is "they meant to opt in").
+    return 'linked';
+  }
 }
 
-// Evidence that `mysecond init` ran here before the marker existed. Reads the
-// raw file (not readSyncState) so absent fields stay absent.
-function hasLegacyInitEvidence(rootDir: string): boolean {
+// Evidence that this folder synced before the marker existed (see header).
+// Reads the raw file (not readSyncState) so absent fields stay absent.
+function hasLegacyEvidence(rootDir: string): boolean {
+  if (resolve(rootDir) === resolve(homedir())) return false;
   try {
     const raw = readFileSync(projectPaths(rootDir).syncStatePath, 'utf8');
     const parsed = JSON.parse(raw) as {
       customerSlug?: unknown;
       initCompletedSteps?: unknown;
+      lastSyncedAt?: unknown;
     };
     if (typeof parsed.customerSlug === 'string' && parsed.customerSlug.length > 0) {
       return true;
     }
     if (Array.isArray(parsed.initCompletedSteps) && parsed.initCompletedSteps.length > 0) {
+      return true;
+    }
+    if (typeof parsed.lastSyncedAt === 'string' && parsed.lastSyncedAt.length > 0) {
       return true;
     }
   } catch {
@@ -59,9 +83,53 @@ function hasLegacyInitEvidence(rootDir: string): boolean {
   return false;
 }
 
-/** True only when `rootDir` itself has opted in (marker or legacy init state). */
+/**
+ * True only when `rootDir` itself has opted in: a linked marker, or (with no
+ * marker at all) legacy sync state. An opted-out marker always wins.
+ */
 export function isMysecondWorkspace(rootDir: string): boolean {
-  return hasMarker(rootDir) || hasLegacyInitEvidence(rootDir);
+  const marker = readMarker(rootDir);
+  if (marker !== 'absent') return marker === 'linked';
+  return hasLegacyEvidence(rootDir);
+}
+
+/**
+ * Write the marker for a folder that qualified through legacy state only, so
+ * its opt-in is explicit from now on. Best-effort; no-op when any marker
+ * exists. Called by `sync` once it has decided to run.
+ */
+export function migrateLegacyWorkspace(rootDir: string, version: string): void {
+  if (readMarker(rootDir) !== 'absent') return;
+  try {
+    writeMarker(rootDir, {
+      schema_version: 1,
+      linkedAt: new Date().toISOString(),
+      linkedBy: `migrated (synced before cli ${version})`,
+      note: MARKER_NOTE,
+    });
+  } catch {
+    // Legacy evidence keeps counting, so a failed write changes nothing.
+  }
+}
+
+/** `mysecond unlink`: stop mySecond syncing this folder, even with legacy state. */
+export function unlinkMysecondWorkspace(rootDir: string, version: string): void {
+  writeMarker(rootDir, {
+    schema_version: 1,
+    opted_out: true,
+    unlinkedAt: new Date().toISOString(),
+    unlinkedBy: `mysecond unlink (cli ${version})`,
+    note: 'mySecond will not sync this folder. Run `mysecond link` here to turn sync back on.',
+  });
+}
+
+const MARKER_NOTE =
+  'This folder opted in to mySecond sync. Run `mysecond unlink` here to stop it.';
+
+function writeMarker(rootDir: string, body: Record<string, unknown>): void {
+  const path = workspaceMarkerPath(rootDir);
+  mkdirSync(dirname(path), { recursive: true });
+  atomicWriteFile(path, JSON.stringify(body, null, 2) + '\n');
 }
 
 /**
@@ -88,16 +156,13 @@ export function markMysecondWorkspace(
   version: string,
   via: 'init' | 'link' = 'init'
 ): void {
-  const path = workspaceMarkerPath(rootDir);
-  if (existsSync(path)) return;
-  const body = {
+  if (readMarker(rootDir) === 'linked') return;
+  writeMarker(rootDir, {
     schema_version: 1,
     linkedAt: new Date().toISOString(),
     linkedBy: `mysecond ${via} (cli ${version})`,
-    note: 'This folder opted in to mySecond sync. Delete this file to stop mySecond from syncing here.',
-  };
-  mkdirSync(dirname(path), { recursive: true });
-  atomicWriteFile(path, JSON.stringify(body, null, 2) + '\n');
+    note: MARKER_NOTE,
+  });
 }
 
 export const NOT_A_WORKSPACE_MESSAGE =

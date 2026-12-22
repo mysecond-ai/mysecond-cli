@@ -23,7 +23,7 @@ import {
   readdirSync,
   writeFileSync,
 } from 'node:fs';
-import { tmpdir } from 'node:os';
+import { homedir, tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { Readable } from 'node:stream';
 
@@ -138,16 +138,16 @@ describe('isMysecondWorkspace — explicit opt-in only', () => {
     expect(isMysecondWorkspace(otherProject())).toBe(false);
   });
 
-  it('a stray sync-state.json written by the old ungated sync does NOT opt a folder in', () => {
+  it('a sync-state.json with no completed pull (push / artifact-sync only) does NOT opt a folder in', () => {
     const root = otherProject();
     mkdirSync(join(root, '.claude'), { recursive: true });
-    // Shape the pre-fix runSync wrote into unrelated repos: customerId is
-    // present (null) but no customerSlug and no init ledger.
+    // push / artifact-sync write sync-state via updateSyncState but never
+    // lastSyncedAt; customerId defaults to null.
     writeFileSync(
       join(root, '.claude/sync-state.json'),
       JSON.stringify({
-        files: { 'context/company.md': { localHash: 'a', cloudHash: 'b', lastSyncedAt: 'x' } },
-        lastSyncedAt: '2026-11-01T00:00:00.000Z',
+        artifacts: { 'work/specs/outputs/prd-thing-2026-01-01.md': { hash: 'a', pushedAt: 'x' } },
+        lastSyncedAt: null,
         initCompletedSteps: [],
         customerId: null,
         customerSlug: null,
@@ -237,7 +237,7 @@ describe('outside a workspace: nothing runs, nothing is sent, nothing is written
     expect(err).toContain('mysecond link');
   });
 
-  it('still refuses when a stray sync-state.json from the old bug is present', async () => {
+  it('still refuses when only a push-written sync-state.json is present', async () => {
     const root = otherProject();
     mkdirSync(join(root, '.claude'), { recursive: true });
     writeFileSync(
@@ -456,11 +456,105 @@ describe('`mysecond link` — opt-in without init (plugin /mysecond login flow)'
     const home = process.env.HOME!;
     const dotClaude = join(home, '.claude');
     mkdirSync(dotClaude, { recursive: true });
-    const { homedir } = await import('node:os');
     // isForbiddenProjectDir reads homedir(); only assert when HOME is honored.
     if (homedir() === home) {
       expect(await runLink([], ctx(dotClaude))).toBe(1);
       expect(isMysecondWorkspace(dotClaude)).toBe(false);
+    }
+  });
+});
+
+describe('upgrade path: folders that synced before the gate keep syncing', () => {
+  // The plugin /mysecond flow never runs init: it signs in and runs
+  // `mysecond sync`, which leaves this sync-state shape behind.
+  function pluginTrialFolder(): string {
+    const root = tmp('trial');
+    mkdirSync(join(root, '.claude/skills/welcome'), { recursive: true });
+    writeFileSync(join(root, '.claude/skills/welcome/SKILL.md'), '---\nname: welcome\n---\n');
+    mkdirSync(join(root, 'context'), { recursive: true });
+    writeFileSync(join(root, 'context/company.md'), '# Acme\n');
+    writeFileSync(
+      join(root, '.claude/sync-state.json'),
+      JSON.stringify({
+        files: { 'context/company.md': { localHash: sha256('# Acme\n'), cloudHash: sha256('# Acme\n'), lastSyncedAt: 'x' } },
+        artifacts: {},
+        contextFiles: {},
+        lastSyncedAt: '2026-12-10T00:00:00.000Z',
+        lastNpmUpdateAt: new Date().toISOString(),
+        initCompletedSteps: [],
+        customerId: null,
+        customerSlug: null,
+      })
+    );
+    return root;
+  }
+
+  function serveEmptySync(): void {
+    fetchMock.mockImplementation(async (url: string | URL) =>
+      String(url).includes('/cli-sync')
+        ? jsonResponse({ context_files: [], deleted_paths: [], syncedAt: new Date().toISOString() })
+        : jsonResponse({ synced: 0, skipped: 0 })
+    );
+  }
+
+  it('a /mysecond trial folder (completed pull, no init) counts, and sync writes its marker once', async () => {
+    const root = pluginTrialFolder();
+    expect(isMysecondWorkspace(root)).toBe(true);
+    expect(existsSync(workspaceMarkerPath(root))).toBe(false);
+
+    serveEmptySync();
+    expect(await runSync([], ctx(root))).toBe(0);
+    expect(fetchMock.mock.calls.some((c) => String(c[0]).includes('/cli-sync'))).toBe(true);
+    const marker = readFileSync(workspaceMarkerPath(root), 'utf8');
+    expect(marker).toContain('migrated');
+
+    // Idempotent: a second sync keeps the original marker.
+    expect(await runSync([], ctx(root))).toBe(0);
+    expect(readFileSync(workspaceMarkerPath(root), 'utf8')).toBe(marker);
+  });
+
+  it('the turn-end push keeps working in a /mysecond trial folder', async () => {
+    const root = pluginTrialFolder();
+    mkdirSync(join(root, 'work/specs/outputs'), { recursive: true });
+    writeFileSync(join(root, 'work/specs/outputs/prd-x-2026-12-21.md'), '# PRD\n');
+    fetchMock.mockResolvedValue(jsonResponse({ synced: 1, skipped: 0 }));
+    expect(await runPushOnly(ctx(root))).toBe(0);
+    expect(fetchMock).toHaveBeenCalled();
+  });
+
+  it('`mysecond unlink` stops a legacy folder for good; `link` turns it back on', async () => {
+    const { runUnlink } = await import('../../src/commands/unlink.js');
+    const { runLink } = await import('../../src/commands/link.js');
+    const root = pluginTrialFolder();
+    const before = snapshot(root);
+
+    expect(await runUnlink([], ctx(root))).toBe(0);
+    expect(isMysecondWorkspace(root)).toBe(false);
+    // Only the marker was added.
+    const after = snapshot(root);
+    delete after['.claude/mysecond-workspace.json'];
+    expect(after).toEqual(before);
+
+    expect(await runSync([], ctx(root))).toBe(0);
+    expect(await runPushOnly(ctx(root))).toBe(0);
+    expect(fetchMock).not.toHaveBeenCalled();
+
+    expect(await runLink([], ctx(root))).toBe(0);
+    expect(isMysecondWorkspace(root)).toBe(true);
+  });
+
+  it('the home folder never counts through legacy state alone', () => {
+    const home = process.env.HOME!;
+    mkdirSync(join(home, '.claude'), { recursive: true });
+    writeFileSync(
+      join(home, '.claude/sync-state.json'),
+      JSON.stringify({ lastSyncedAt: '2026-12-10T00:00:00.000Z' })
+    );
+    if (homedir() === home) {
+      expect(isMysecondWorkspace(home)).toBe(false);
+      const sub = join(home, 'some-project');
+      mkdirSync(sub, { recursive: true });
+      expect(findMysecondWorkspace(sub)).toBeNull();
     }
   });
 });

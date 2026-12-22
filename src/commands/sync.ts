@@ -64,7 +64,11 @@ import {
   NOT_A_WORKSPACE_MESSAGE,
   isMysecondWorkspace,
   isProtectedSyncPath,
+  migrateLegacyWorkspace,
 } from '../lib/workspace.js';
+
+// esbuild injects __VERSION__ at build time; vitest defines it from package.json.
+declare const __VERSION__: string;
 
 const TEAM_OVERRIDE_START = '<!-- TEAM_OVERRIDE:START -->';
 const TEAM_OVERRIDE_END = '<!-- TEAM_OVERRIDE:END -->';
@@ -1014,6 +1018,9 @@ export async function runSync(
     if (!ctx.silent) process.stderr.write(NOT_A_WORKSPACE_MESSAGE);
     return 0;
   }
+  // A folder that qualified through pre-gate sync state (e.g. a plugin
+  // `/mysecond` trial that never ran init) gets its marker now, once.
+  if (!ctx.dryRun) migrateLegacyWorkspace(ctx.rootDir, __VERSION__);
 
   if (ctx.apiKey.length === 0) {
     throw MysecondError.invalidApiKey('COMPANION_API_KEY not set');
