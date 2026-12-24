@@ -12,7 +12,7 @@ import { getInstallIdWriteError, getOrCreateInstallId } from './device-code.js';
 import { MysecondError } from './errors.js';
 import { isInClaudeCodeContext, WRONG_WINDOW_COPY } from './paste-detect.js';
 import { isForbiddenProjectDir, marketplacesRoot } from './mysecond-paths.js';
-import { markMysecondWorkspace } from './workspace.js';
+import { claudeDirLeavesProject, linkedOutsideNotice, markMysecondWorkspace } from './workspace.js';
 import {
   isStepComplete,
   markStepComplete,
@@ -46,6 +46,13 @@ export async function runInit(ctx: CommandContext): Promise<number> {
       slug: process.env.MYSECOND_CUSTOMER_SLUG,
     });
     return 2;
+  }
+
+  // Everything mySecond records goes in `.claude`. If that is a link to another
+  // place, stop before reading or writing anything there.
+  if (claudeDirLeavesProject(ctx.rootDir)) {
+    process.stderr.write(linkedOutsideNotice(ctx.rootDir) ?? '');
+    return 1;
   }
 
   // Load state (or empty defaults).

@@ -14,7 +14,7 @@ import { mkdirSync } from 'node:fs';
 import { join } from 'node:path';
 
 import type { CommandContext } from './context.js';
-import { projectPaths, sha256, writeLocalFile } from './files.js';
+import { leavesProject, projectPaths, sha256, writeLocalFile } from './files.js';
 import type { ContextFile } from './payload.js';
 import type { SyncState } from './sync-state.js';
 
@@ -128,6 +128,7 @@ export function resolveConflict(input: SyncContextFileInput): ConflictOutcome {
   // file_paths with slashes/dots produce a single readable filename.
   const safeName = file.file_path.replace(/[^A-Za-z0-9._-]+/g, '_');
   const stamp = nowIso.replace(/[:.]/g, '-');
+  if (leavesProject(ctx.rootDir, conflictsDir)) return { kind: 'conflict-skipped' };
   mkdirSync(conflictsDir, { recursive: true });
 
   // Edge case (CTO finding): in --silent mode, ctx.strategy defaults to

@@ -21,7 +21,7 @@ import { join } from 'node:path';
 
 import { emitTelemetry, pluginTarball } from '../api.js';
 import { atomicRenameDir } from '../atomic-write.js';
-import { resolveClaudeBin } from '../claude-bin.js';
+import { readSavedClaudeBin, resolveClaudeBin, saveClaudeBin } from '../claude-bin.js';
 import { staleCacheBanner } from '../copy.js';
 import { readInstalledPluginContractVersion } from '../plugin-meta.js';
 import { MysecondError } from '../errors.js';
@@ -121,7 +121,7 @@ async function doStep9(
   // cause of desktop-install stranding. resolveClaudeBin never throws; worst
   // case it returns bare 'claude' (ENOENT still handled below).
   const claudeBin = resolveClaudeBin({
-    persistedPath: state.lastClaudeBinPath,
+    persistedPath: readSavedClaudeBin(),
     onExecpathStale: (execpath) => {
       // Canary: $CLAUDE_CODE_EXECPATH set but not executable → a Claude Code
       // version bump likely moved the binary. Early warning for ops.
@@ -163,7 +163,7 @@ async function doStep9(
         // including LKG fallback. Without this, customer hits 2 transient 401s,
         // both served from cache, then 1 more 401 → exit 8 forever.
         // LKG fallback registered the plugin via claudeBin — remember it.
-        state.lastClaudeBinPath = claudeBin;
+        saveClaudeBin(claudeBin);
         state.step9Auth401RetryCount = 0;
         writeSyncState(ctx.rootDir, state);
         // RED-TEAM R2 P1-D: telemetry for ops visibility into LKG usage.
@@ -211,7 +211,7 @@ async function doStep9(
           shared.pluginVersion = fallback.version;
           // RED-TEAM P0-1: reset counter on LKG fallback success (see above).
           // LKG fallback registered the plugin via claudeBin — remember it.
-          state.lastClaudeBinPath = claudeBin;
+          saveClaudeBin(claudeBin);
           state.step9Auth401RetryCount = 0;
           writeSyncState(ctx.rootDir, state);
           // RED-TEAM R2 P1-D: telemetry for SHA-mismatch fallback path.
@@ -360,7 +360,7 @@ async function doStep9(
       shared.pluginVersion = fallback.version;
       // RED-TEAM P0-1: reset counter on LKG fallback success.
       // LKG fallback registered the plugin via claudeBin — remember it.
-      state.lastClaudeBinPath = claudeBin;
+      saveClaudeBin(claudeBin);
       state.step9Auth401RetryCount = 0;
       writeSyncState(ctx.rootDir, state);
       // RED-TEAM R2 P1-D: telemetry for marketplace-add-failure fallback path.
@@ -541,7 +541,7 @@ async function doStep9(
   // Registration succeeded. Remember the working `claude` path so a later
   // plain-terminal context (where $CLAUDE_CODE_EXECPATH is unset) can still
   // resolve the binary. Counter was already cleared post-fetch; keep it 0.
-  state.lastClaudeBinPath = claudeBin;
+  saveClaudeBin(claudeBin);
   // Record the version Claude Code actually has materialized (Codex #3) so a
   // later `mysecond plugin-refresh` can tell whether a re-install is needed.
   // Set ONLY on this normal-success path: an LKG fallback installs a STALE

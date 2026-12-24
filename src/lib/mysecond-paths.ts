@@ -5,6 +5,7 @@ import { readFileSync, realpathSync } from 'node:fs';
 import { homedir } from 'node:os';
 import { join, resolve } from 'node:path';
 
+import { leavesProject } from './files.js';
 import { projectHash } from './project-hash.js';
 
 const MYSECOND_HOME_DIRNAME = '.mysecond';
@@ -246,6 +247,9 @@ export function isForbiddenProjectDir(absolutePath: string): boolean {
   } catch {
     // Doesn't exist (yet), so it can't be a link to the home folder.
   }
+  // `.claude` linked elsewhere: everything mySecond keeps there would be written
+  // outside the project (for example, into the user's own Claude settings).
+  if (leavesProject(absolutePath, join(absolutePath, '.claude'))) return true;
   if (absolutePath === join(home, '.ssh')) return true;
   if (absolutePath === join(home, '.claude')) return true;
   if (absolutePath === mysecondHome()) return true;

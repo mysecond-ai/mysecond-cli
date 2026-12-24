@@ -19,7 +19,7 @@ import { existsSync, mkdirSync, renameSync, rmSync, writeFileSync } from 'node:f
 import { join } from 'node:path';
 
 import { pluginTarball } from '../lib/api.js';
-import { resolveClaudeBin } from '../lib/claude-bin.js';
+import { readSavedClaudeBin, resolveClaudeBin, saveClaudeBin } from '../lib/claude-bin.js';
 import { ensureCompanionHooks } from '../lib/companion-hooks.js';
 import type { CommandContext } from '../lib/context.js';
 import { cacheLastKnownGood } from '../lib/last-known-good.js';
@@ -40,6 +40,7 @@ import { readInstalledPluginContractVersion } from '../lib/plugin-meta.js';
 import { registerMarketplaceAndInstall } from '../lib/plugin-register.js';
 import { fetchAndExtractPlugin } from '../lib/plugin-tarball.js';
 import { readSyncState, updateSyncState } from '../lib/sync-state.js';
+import { claudeDirLeavesProject, linkedOutsideNotice } from '../lib/workspace.js';
 
 // Single shared wall-clock budget for the registration spawns — mirror step-9's
 // REGISTER_BUDGET_MS so a wedged `claude` degrades fast instead of freezing.
@@ -53,6 +54,13 @@ export async function runPluginRefresh(
     if (!ctx.silent) {
       process.stderr.write('mysecond: not authenticated — run `mysecond init` first.\n');
     }
+    return 0;
+  }
+
+  // Everything mySecond records goes in `.claude`. If that is a link to another
+  // place, stop before reading or writing anything there.
+  if (claudeDirLeavesProject(ctx.rootDir)) {
+    process.stderr.write(linkedOutsideNotice(ctx.rootDir) ?? '');
     return 0;
   }
 
@@ -107,7 +115,7 @@ export async function runPluginRefresh(
     return 0;
   }
 
-  const claudeBin = resolveClaudeBin({ persistedPath: state.lastClaudeBinPath }).path;
+  const claudeBin = resolveClaudeBin({ persistedPath: readSavedClaudeBin() }).path;
 
   // Serialize against init / other refreshes (this mutates the shared
   // marketplace dir). acquireMarketplaceLock THROWS on contention/FS error, so
@@ -201,12 +209,12 @@ export async function runPluginRefresh(
     // retries: 10 — this is the one durable, important write (it gates whether a
     // future refresh needlessly re-installs). plugin-refresh is rare + not a hot
     // path, so it waits out contention rather than fast-skipping like the hooks.
+    saveClaudeBin(claudeBin);
     await updateSyncState(
       ctx.rootDir,
       (s) => {
         s.installedPluginVersion = meta.version;
         s.installedPluginContractVersion = installedContractVersion;
-        s.lastClaudeBinPath = claudeBin;
       },
       { retries: 10 }
     );

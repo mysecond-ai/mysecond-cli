@@ -62,7 +62,6 @@ function seedState(rootDir: string, partial: Partial<SyncState> = {}): void {
     customerSlug: null,
     lastKnownLatestNpmVersion: null,
     lastUpgradePromptAt: null,
-    lastClaudeBinPath: null,
     installedPluginVersion: null,
     installedPluginContractVersion: null,
     lastPluginRefreshPromptAt: null,

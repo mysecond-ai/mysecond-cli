@@ -41,7 +41,7 @@ import { dirname, join, posix, resolve } from 'node:path';
 
 import { atomicWriteFile } from './atomic-write.js';
 import { getProjectScopedCredsDir } from './creds-path.js';
-import { projectPaths } from './files.js';
+import { leavesProject, projectPaths } from './files.js';
 
 export const WORKSPACE_MARKER_REL = join('.claude', 'mysecond-workspace.json');
 
@@ -170,6 +170,23 @@ function hasLegacyEvidence(rootDir: string): boolean {
   return false;
 }
 
+/** `.claude` is a link to somewhere outside the folder, so nothing may be written there. */
+export function claudeDirLeavesProject(rootDir: string): boolean {
+  return leavesProject(rootDir, join(rootDir, '.claude'));
+}
+
+const SYNCED_DIRS = ['context', 'work', 'workflows', '.claude/skills', '.claude/agents', '.claude/workflows'];
+
+/** One line for folders sync skips because they link outside the project, or null. */
+export function linkedOutsideNotice(rootDir: string): string | null {
+  const dirs = claudeDirLeavesProject(rootDir)
+    ? ['.claude']
+    : SYNCED_DIRS.filter((d) => leavesProject(rootDir, join(rootDir, d)));
+  if (dirs.length === 0) return null;
+  const what = dirs[0] === '.claude' ? 'nothing in this folder is synced' : 'mySecond skips what is in it';
+  return `mysecond: ${dirs.join(', ')} links to a place outside this folder, so ${what}. To sync it, replace the link with a real folder.\n`;
+}
+
 /**
  * True only when `rootDir` says it is a workspace (a marker or legacy sync state)
  * and this computer agrees (a link record, or an earlier sync in the home folder).
@@ -178,6 +195,7 @@ function hasLegacyEvidence(rootDir: string): boolean {
 export function isMysecondWorkspace(rootDir: string): boolean {
   // Never the home folder, even with a marker (see isForbiddenProjectDir).
   if (isHomeDir(rootDir)) return false;
+  if (claudeDirLeavesProject(rootDir)) return false;
   const marker = readMarker(rootDir);
   if (marker === 'opted-out') return false;
   // The folder must still say so itself: a new folder made at an old
@@ -191,9 +209,8 @@ export function isMysecondWorkspace(rootDir: string): boolean {
  * computer: copied from another machine, moved, or made by someone else.
  */
 export function claimsLinkFromElsewhere(rootDir: string): boolean {
-  if (isHomeDir(rootDir) || isMysecondWorkspace(rootDir)) return false;
-  const marker = readMarker(rootDir);
-  return marker === 'linked' || (marker === 'absent' && hasLegacyEvidence(rootDir));
+  if (isHomeDir(rootDir) || claudeDirLeavesProject(rootDir) || isMysecondWorkspace(rootDir)) return false;
+  return claimsMysecond(rootDir);
 }
 
 /**
@@ -215,6 +232,12 @@ export function migrateLegacyWorkspace(rootDir: string, version: string): void {
   }
 }
 
+/** The folder carries a mySecond marker or earlier sync state. */
+export function claimsMysecond(rootDir: string): boolean {
+  const marker = readMarker(rootDir);
+  return marker === 'linked' || (marker === 'absent' && hasLegacyEvidence(rootDir));
+}
+
 /** `mysecond unlink`: stop mySecond syncing this folder, even with legacy state. */
 export function unlinkMysecondWorkspace(rootDir: string, version: string): void {
   writeMarker(rootDir, {
@@ -232,6 +255,7 @@ const MARKER_NOTE =
 
 function writeMarker(rootDir: string, body: Record<string, unknown>): void {
   const path = workspaceMarkerPath(rootDir);
+  if (claudeDirLeavesProject(rootDir)) throw new Error('.claude links to a place outside this folder');
   mkdirSync(dirname(path), { recursive: true });
   atomicWriteFile(path, JSON.stringify(body, null, 2) + '\n');
 }
@@ -306,4 +330,38 @@ export function isProtectedSyncPath(filePath: string): boolean {
   const rel = segments.join('/');
   if (rel === '.claude/sync-state.json' || rel === '.claude/mysecond-workspace.json') return true;
   return false;
+}
+
+const SYNCED_TOP_DIRS = new Set([
+  'context', 'work', 'workflows', 'decisions', 'specs', 'discovery', 'strategy',
+  'launch', 'launches', 'analytics', 'artifacts',
+]);
+const AGENT_FILE_NAMES = new Set(['claude.md', 'claude.local.md', 'agents.md']);
+const MAX_SYNC_PATH_LENGTH = 1024;
+
+/**
+ * Whether a team file from the server may be written or deleted here: markdown
+ * only, in the folders mySecond uses. Same rules as the app's own check. Stock
+ * files (base_*) come from mySecond itself and don't go through this.
+ */
+export function isAllowedTeamFile(filePath: string, platform: NodeJS.Platform = process.platform): boolean {
+  const path = filePath.replace(/\\/g, '/').normalize('NFKC');
+  if (path.length === 0 || path.length > MAX_SYNC_PATH_LENGTH) return false;
+  // Fine on Mac and Linux ("Q3: plan.md"); on Windows it names a hidden stream.
+  if (platform === 'win32' && path.includes(':')) return false;
+  if (/[\p{Cc}\p{Cf}\p{Zl}\p{Zp}]/u.test(path)) return false;
+  // NFKC can turn a look-alike into a real backslash.
+  if (path.includes('\\')) return false;
+  if (!path.toLowerCase().endsWith('.md')) return false;
+
+  const inClaude = /^\.claude\/(skills|agents|workflows)\//.test(path);
+  const parts = path.split('/');
+  const rest = inClaude ? parts.slice(1) : parts;
+  if (!rest.every((p) => p !== '' && !p.startsWith('.') && !/^\s|[\s.]$/.test(p))) return false;
+  if (inClaude) return true;
+  return (
+    rest.length > 1 &&
+    SYNCED_TOP_DIRS.has((rest[0] ?? '').toLowerCase()) &&
+    !AGENT_FILE_NAMES.has((rest[rest.length - 1] ?? '').toLowerCase())
+  );
 }

@@ -4,7 +4,7 @@
 import { existsSync, readdirSync, readFileSync, statSync } from 'node:fs';
 import { basename, join } from 'node:path';
 
-import { shortHash, toPosixRel } from './files.js';
+import { leavesProject, shortHash, toPosixRel } from './files.js';
 
 export const ARTIFACT_TYPES = [
   'prd',
@@ -278,19 +278,19 @@ export function scanArtifacts(rootDir: string): ArtifactPayload[] {
   const visited = new Set<string>();
   for (const entry of ARTIFACT_DIRS) {
     const dir = join(rootDir, entry.relativeDir);
-    if (!existsSync(dir)) continue;
+    if (!existsSync(dir) || leavesProject(rootDir, dir)) continue;
     walkArtifactDir(rootDir, dir, entry.type, found);
     visited.add(entry.relativeDir);
   }
   // Discover non-canonical `work/<area>/outputs/` directories on disk.
   const workRoot = join(rootDir, 'work');
-  if (existsSync(workRoot)) {
+  if (existsSync(workRoot) && !leavesProject(rootDir, workRoot)) {
     for (const areaEntry of readdirSync(workRoot, { withFileTypes: true })) {
       if (!areaEntry.isDirectory() || areaEntry.name.startsWith('.')) continue;
       const outputsRel = `work/${areaEntry.name}/outputs`;
       if (visited.has(outputsRel)) continue;
       const outputsDir = join(workRoot, areaEntry.name, 'outputs');
-      if (!existsSync(outputsDir)) continue;
+      if (!existsSync(outputsDir) || leavesProject(rootDir, outputsDir)) continue;
       walkArtifactDir(rootDir, outputsDir, 'other', found);
     }
   }
@@ -303,7 +303,7 @@ export function scanArtifacts(rootDir: string): ArtifactPayload[] {
 export function scanContextFiles(rootDir: string): ContextFilePayload[] {
   const found: ContextFilePayload[] = [];
   const dir = join(rootDir, CONTEXT_DIR);
-  if (!existsSync(dir)) return found;
+  if (!existsSync(dir) || leavesProject(rootDir, dir)) return found;
   walkContextDir(rootDir, dir, found);
   return found;
 }
@@ -325,7 +325,7 @@ export function scanCustoms(rootDir: string): ContextFilePayload[] {
   const found: ContextFilePayload[] = [];
   for (const root of CUSTOMS_ROOTS) {
     const dir = join(rootDir, root);
-    if (!existsSync(dir)) continue;
+    if (!existsSync(dir) || leavesProject(rootDir, dir)) continue;
     walkCustomsDir(rootDir, dir, found);
   }
   return found;

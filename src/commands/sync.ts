@@ -2,7 +2,7 @@
 // push local artifacts back up. EDD §5.
 
 import { existsSync, readFileSync, writeFileSync } from 'node:fs';
-import { join, posix } from 'node:path';
+import { dirname, join, posix } from 'node:path';
 
 import {
   cliSync,
@@ -17,6 +17,7 @@ import { resolveConflict, type ConflictOutcome } from '../lib/conflict.js';
 import { getProjectScopedCredsPath } from '../lib/creds-path.js';
 import { MysecondError } from '../lib/errors.js';
 import {
+  leavesProject,
   projectPaths,
   readLocalFile,
   shortHash,
@@ -63,9 +64,13 @@ import {
 import {
   NOT_A_WORKSPACE_MESSAGE,
   claimsLinkFromElsewhere,
+  claimsMysecond,
+  claudeDirLeavesProject,
+  isAllowedTeamFile,
   isMysecondWorkspace,
   isProtectedSyncPath,
   LINKED_ELSEWHERE_MESSAGE,
+  linkedOutsideNotice,
   migrateLegacyWorkspace,
 } from '../lib/workspace.js';
 
@@ -173,7 +178,8 @@ function tally(summary: SyncSummary, outcome: ConflictOutcome): void {
   }
 }
 
-function syncCompanionFile(baseDir: string, file: CompanionFile): boolean {
+function syncCompanionFile(rootDir: string, baseDir: string, file: CompanionFile): boolean {
+  if (leavesProject(rootDir, baseDir)) return false;
   const local = readLocalFile(baseDir, file.file_path);
   if (local === file.content) return false;
   return writeLocalFile(baseDir, file.file_path, file.content);
@@ -417,6 +423,7 @@ export function regenerateMysecondBlock(
     return false;
   }
 
+  if (leavesProject(rootDir, claudeMdPath)) return false;
   writeFileSync(claudeMdPath, spliced);
 
   // Warn for any (already-validated) @import target that doesn't exist on
@@ -439,7 +446,7 @@ export function regenerateMysecondBlock(
 // TEAM_OVERRIDE block. Everything outside those markers is left byte-for-byte
 // as the customer wrote it. Returns true only when it wrote.
 export function mergeClaudeMdOverride(claudeMdPath: string, override: string): boolean {
-  if (!existsSync(claudeMdPath)) return false;
+  if (!existsSync(claudeMdPath) || leavesProject(dirname(claudeMdPath), claudeMdPath)) return false;
   const base = readFileSync(claudeMdPath, 'utf8');
   const ownsBlock =
     (base.includes(CLAUDE_MD_MARKER_START) && base.includes(CLAUDE_MD_MARKER_END)) ||
@@ -1037,6 +1044,10 @@ export async function runSync(
   // folder a token. Only folders where `mysecond init` ran may sync. Silent
   // (hook) runs exit 0 without a word so unrelated projects see nothing.
   if (!isMysecondWorkspace(ctx.rootDir)) {
+    if (claimsMysecond(ctx.rootDir) && claudeDirLeavesProject(ctx.rootDir)) {
+      (ctx.silent ? process.stdout : process.stderr).write(linkedOutsideNotice(ctx.rootDir) ?? '');
+      return 0;
+    }
     // Say it on hook runs too (stdout is what the session shows), so a moved or
     // copied workspace doesn't just go quiet.
     if (claimsLinkFromElsewhere(ctx.rootDir)) {
@@ -1074,6 +1085,9 @@ export async function runSync(
   }
 
   maybeNudgeCredsMigration(ctx);
+
+  const skipped = linkedOutsideNotice(ctx.rootDir);
+  if (skipped !== null) (ctx.silent ? process.stdout : process.stderr).write(skipped);
 
   const summary = emptySummary();
   const state = readSyncState(ctx.rootDir);
@@ -1123,9 +1137,11 @@ export async function runSync(
   }
 
   const contextFiles: ContextFile[] = response.context_files ?? response.files ?? [];
-  const customSkills = response.custom_skills ?? [];
-  const customAgents = response.custom_agents ?? [];
-  const customWorkflows = response.custom_workflows ?? [];
+  const allowed = (dir: string, files: CompanionFile[] | undefined): CompanionFile[] =>
+    (files ?? []).filter((f) => isAllowedTeamFile(`.claude/${dir}/${f.file_path}`));
+  const customSkills = allowed('skills', response.custom_skills);
+  const customAgents = allowed('agents', response.custom_agents);
+  const customWorkflows = allowed('workflows', response.custom_workflows);
   const claudeMdOverride = response.claude_md_override ?? null;
   const deletedPaths = response.deleted_paths ?? [];
 
@@ -1140,7 +1156,7 @@ export async function runSync(
   for (const file of contextFiles) {
     // CLAUDE.md, settings and env files are never written from the context
     // channel, whatever the server sends.
-    if (isProtectedSyncPath(file.file_path)) continue;
+    if (isProtectedSyncPath(file.file_path) || !isAllowedTeamFile(file.file_path)) continue;
     const localContent = readLocalFile(ctx.rootDir, file.file_path);
     const outcome = resolveConflict({ file, localContent, syncState: state, ctx });
     tally(summary, outcome);
@@ -1149,7 +1165,7 @@ export async function runSync(
   for (const filePath of deletedPaths) {
     // Only delete files this sync created or tracked — never a file the
     // customer had before mySecond, and never a protected path.
-    if (isProtectedSyncPath(filePath)) continue;
+    if (isProtectedSyncPath(filePath) || !isAllowedTeamFile(filePath)) continue;
     if (!state.files[filePath]) continue;
     if (deleteLocalFile(ctx.rootDir, filePath)) {
       delete state.files[filePath];
@@ -1158,11 +1174,11 @@ export async function runSync(
   }
 
   for (const file of customSkills) {
-    if (syncCompanionFile(paths.skillsDir, file)) summary.skillsUpdated++;
+    if (syncCompanionFile(ctx.rootDir, paths.skillsDir, file)) summary.skillsUpdated++;
     recordDownSyncedCustom(ctx, state, '.claude/skills', file);
   }
   for (const file of customAgents) {
-    if (syncCompanionFile(paths.agentsDir, file)) summary.agentsUpdated++;
+    if (syncCompanionFile(ctx.rootDir, paths.agentsDir, file)) summary.agentsUpdated++;
     recordDownSyncedCustom(ctx, state, '.claude/agents', file);
   }
   // Save the record now. If a later step throws (say, a locked file), the
@@ -1170,7 +1186,7 @@ export async function runSync(
   // these files for the user's own and upload them.
   if (customSkills.length + customAgents.length > 0) writeSyncState(ctx.rootDir, state);
   for (const file of customWorkflows) {
-    if (syncCompanionFile(paths.workflowsDir, file)) summary.workflowsUpdated++;
+    if (syncCompanionFile(ctx.rootDir, paths.workflowsDir, file)) summary.workflowsUpdated++;
   }
 
   // Workstream H: pull base plugin updates (skills/agents/workflows from
