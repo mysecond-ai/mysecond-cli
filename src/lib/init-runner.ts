@@ -58,9 +58,12 @@ export async function runInit(ctx: CommandContext): Promise<number> {
   if (!ctx.dryRun && !isForbiddenProjectDir(ctx.rootDir)) {
     try {
       markMysecondWorkspace(ctx.rootDir, __VERSION__);
-    } catch {
-      // Best-effort: legacy init state (customerSlug / step ledger) also
-      // counts as opt-in, so a failed marker write never strands an install.
+    } catch (err) {
+      // Not fatal here, but sync needs this record, so say it plainly.
+      process.stderr.write(
+        `mysecond: couldn't record this folder as a mySecond workspace: ${err instanceof Error ? err.message : String(err)}\n` +
+          '  Sync may not run until mySecond can write to ~/.mysecond. Fix that, then run `mysecond link` here.\n'
+      );
     }
   }
 

@@ -12,7 +12,11 @@
 // THE RULE. A folder is a mySecond workspace only after an explicit opt-in:
 // `mysecond init` or `mysecond link` run in that folder (the plugin's /mysecond
 // login flow never runs init, so it runs link after asking the user). Both
-// write `.claude/mysecond-workspace.json`.
+// record the folder in the user's home folder (`linked.json`, below) and write
+// `.claude/mysecond-workspace.json` in the folder as a visible note.
+//
+// The folder's own files are never enough: a folder can come from someone else,
+// with the note already in it. The home record is what counts.
 // Every sync/push/event path checks this first and does nothing — no reads of
 // workspace files, no writes, no network — anywhere else.
 //
@@ -24,16 +28,19 @@
 //     (`lastSyncedAt`, written only at the end of a successful full sync —
 //     never by `push` or `artifact-sync`). Since the gate, a full sync only
 //     ever runs in an opted-in folder, so this can't grandfather new folders.
-// On first sight such a folder gets the marker written (`linkedBy: migrated`),
+// Both also need a trace of an earlier sync in the home folder (`credentials` or
+// `install-state.json` under ~/.mysecond/projects/<hash>/), and so does a marker
+// written before `linked.json` existed. On first sight `sync` records the folder,
 // making the opt-in explicit. Folders the OLD ungated sync polluted look the
 // same, so `mysecond unlink` writes an opted-out marker, which always wins.
 // The home directory never counts without an explicit `link`/`init`.
 
-import { existsSync, mkdirSync, readFileSync } from 'node:fs';
+import { existsSync, mkdirSync, readFileSync, realpathSync, rmSync } from 'node:fs';
 import { homedir } from 'node:os';
 import { dirname, join, posix, resolve } from 'node:path';
 
 import { atomicWriteFile } from './atomic-write.js';
+import { getProjectScopedCredsDir } from './creds-path.js';
 import { projectPaths } from './files.js';
 
 export const WORKSPACE_MARKER_REL = join('.claude', 'mysecond-workspace.json');
@@ -57,10 +64,90 @@ function readMarker(rootDir: string): MarkerState {
   }
 }
 
+// The folder's real path, so a symlink and its target are one workspace.
+function realRoot(rootDir: string): string {
+  try {
+    return realpathSync.native(rootDir);
+  } catch {
+    return resolve(rootDir);
+  }
+}
+
+// Also true for a symlink to the home folder.
+function isHomeDir(dir: string): boolean {
+  return resolve(dir) === resolve(homedir()) || realRoot(dir) === realRoot(homedir());
+}
+
+/** `~/.mysecond/projects/<hash>/linked.json`: the opt-in record that counts. */
+export function linkRecordPath(rootDir: string): string {
+  return join(getProjectScopedCredsDir(realRoot(rootDir)), 'linked.json');
+}
+
+function hasLinkRecord(rootDir: string): boolean {
+  try {
+    const parsed = JSON.parse(readFileSync(linkRecordPath(rootDir), 'utf8')) as { folder?: unknown };
+    return parsed.folder === realRoot(rootDir);
+  } catch {
+    return false;
+  }
+}
+
+function writeLinkRecord(rootDir: string, linkedBy: string): void {
+  if (hasLinkRecord(rootDir)) return;
+  const path = linkRecordPath(rootDir);
+  mkdirSync(dirname(path), { recursive: true });
+  atomicWriteFile(
+    path,
+    JSON.stringify(
+      { schema_version: 1, folder: realRoot(rootDir), linkedAt: new Date().toISOString(), linkedBy },
+      null,
+      2
+    ) + '\n',
+    { mode: 0o600 }
+  );
+}
+
+// Every spelling an earlier version may have hashed for this folder. They hashed
+// the path exactly as given, so a trailing slash, or on Windows forward slashes
+// or another drive-letter case, gave the same folder a different hash.
+export function earlierPathSpellings(rootDir: string, platform: string = process.platform): string[] {
+  const bases = [rootDir, resolve(rootDir), realRoot(rootDir)];
+  const out = new Set<string>();
+  for (const base of bases) {
+    const bare = base.length > 1 ? base.replace(/[\\/]+$/, '') : base;
+    const slashed =
+      platform === 'win32'
+        ? [bare, bare.replace(/\//g, '\\'), bare.replace(/\\/g, '/')]
+        : [bare];
+    for (const path of slashed) {
+      const cased =
+        platform === 'win32' && /^[a-z]:/i.test(path)
+          ? [path, path[0]!.toUpperCase() + path.slice(1), path[0]!.toLowerCase() + path.slice(1)]
+          : [path];
+      for (const c of cased) {
+        out.add(c);
+        out.add(`${c}/`);
+        if (platform === 'win32') out.add(`${c}\\`);
+      }
+    }
+    out.add(base);
+  }
+  return [...out];
+}
+
+// An earlier version already installed or synced this folder on this computer.
+function hasHomeEvidence(rootDir: string): boolean {
+  return earlierPathSpellings(rootDir).some((dir) =>
+    ['install-state.json', 'credentials'].some((name) =>
+      existsSync(join(getProjectScopedCredsDir(dir), name))
+    )
+  );
+}
+
 // Evidence that this folder synced before the marker existed (see header).
 // Reads the raw file (not readSyncState) so absent fields stay absent.
 function hasLegacyEvidence(rootDir: string): boolean {
-  if (resolve(rootDir) === resolve(homedir())) return false;
+  if (isHomeDir(rootDir)) return false;
   try {
     const raw = readFileSync(projectPaths(rootDir).syncStatePath, 'utf8');
     const parsed = JSON.parse(raw) as {
@@ -84,25 +171,39 @@ function hasLegacyEvidence(rootDir: string): boolean {
 }
 
 /**
- * True only when `rootDir` itself has opted in: a linked marker, or (with no
- * marker at all) legacy sync state. An opted-out marker always wins.
+ * True only when `rootDir` says it is a workspace (a marker or legacy sync state)
+ * and this computer agrees (a link record, or an earlier sync in the home folder).
+ * An opted-out marker always wins.
  */
 export function isMysecondWorkspace(rootDir: string): boolean {
   // Never the home folder, even with a marker (see isForbiddenProjectDir).
-  if (resolve(rootDir) === resolve(homedir())) return false;
+  if (isHomeDir(rootDir)) return false;
   const marker = readMarker(rootDir);
-  if (marker !== 'absent') return marker === 'linked';
-  return hasLegacyEvidence(rootDir);
+  if (marker === 'opted-out') return false;
+  // The folder must still say so itself: a new folder made at an old
+  // workspace's path isn't one.
+  if (marker !== 'linked' && !hasLegacyEvidence(rootDir)) return false;
+  return hasLinkRecord(rootDir) || hasHomeEvidence(rootDir);
 }
 
 /**
- * Write the marker for a folder that qualified through legacy state only, so
- * its opt-in is explicit from now on. Best-effort; no-op when any marker
- * exists. Called by `sync` once it has decided to run.
+ * The folder says it is a mySecond workspace, but it was never linked on this
+ * computer: copied from another machine, moved, or made by someone else.
+ */
+export function claimsLinkFromElsewhere(rootDir: string): boolean {
+  if (isHomeDir(rootDir) || isMysecondWorkspace(rootDir)) return false;
+  const marker = readMarker(rootDir);
+  return marker === 'linked' || (marker === 'absent' && hasLegacyEvidence(rootDir));
+}
+
+/**
+ * Record a folder that qualified through older state only, so its opt-in is
+ * explicit from now on. Best-effort. Called by `sync` once it has decided to run.
  */
 export function migrateLegacyWorkspace(rootDir: string, version: string): void {
-  if (readMarker(rootDir) !== 'absent') return;
   try {
+    writeLinkRecord(rootDir, `migrated (synced before cli ${version})`);
+    if (readMarker(rootDir) !== 'absent') return;
     writeMarker(rootDir, {
       schema_version: 1,
       linkedAt: new Date().toISOString(),
@@ -123,6 +224,7 @@ export function unlinkMysecondWorkspace(rootDir: string, version: string): void 
     unlinkedBy: `mysecond unlink (cli ${version})`,
     note: 'mySecond will not sync this folder. Run `mysecond link` here to turn sync back on.',
   });
+  rmSync(linkRecordPath(rootDir), { force: true });
 }
 
 const MARKER_NOTE =
@@ -161,6 +263,7 @@ export function markMysecondWorkspace(
   version: string,
   via: 'init' | 'link' = 'init'
 ): void {
+  writeLinkRecord(rootDir, `mysecond ${via} (cli ${version})`);
   if (readMarker(rootDir) === 'linked') return;
   writeMarker(rootDir, {
     schema_version: 1,
@@ -173,6 +276,11 @@ export function markMysecondWorkspace(
 export const NOT_A_WORKSPACE_MESSAGE =
   "mysecond: this folder isn't a mySecond workspace, so nothing was synced.\n" +
   '  To use mySecond here, run `mysecond link` (or `npx @mysecond/cli link`) in this folder.\n';
+
+export const LINKED_ELSEWHERE_MESSAGE =
+  "mysecond: this folder has mySecond's link file, but this computer has no record of linking it, so nothing was synced.\n" +
+  '  If it is your own mySecond folder, run `npx -y @mysecond/cli@latest link` in it.\n' +
+  '  If someone else sent it, run `npx -y @mysecond/cli@latest unlink` in it to stop this message.\n';
 
 /**
  * Paths the server may NEVER write or delete through the context-file channel,

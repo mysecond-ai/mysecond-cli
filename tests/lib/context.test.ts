@@ -4,7 +4,12 @@ import { join } from 'node:path';
 
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
 
-import { buildContext, parseGlobalFlags, _legacyKeyWarningResetForTests } from '../../src/lib/context.js';
+import {
+  buildContext,
+  isTrustedStoredApiUrl,
+  parseGlobalFlags,
+  _legacyKeyWarningResetForTests,
+} from '../../src/lib/context.js';
 import { projectHash } from '../../src/lib/project-hash.js';
 import { installFakeHome, type FakeHome } from '../helpers/fake-home.js';
 
@@ -128,15 +133,65 @@ describe('buildContext', () => {
     expect(ctx.apiBase).toBe('https://app.mysecond.ai');
   });
 
-  it('reads apiKey + apiBase from .env in rootDir', () => {
+  it('reads apiKey from .env in rootDir', () => {
     const tmp = mkdtempSync(join(tmpdir(), 'mysecond-ctx-'));
-    writeFileSync(
-      join(tmp, '.env'),
-      'COMPANION_API_KEY=from-dotenv\nCOMPANION_API_URL=https://staging.mysecond.ai\n'
-    );
+    writeFileSync(join(tmp, '.env'), 'export COMPANION_API_KEY="from-dotenv"\n');
     const ctx = buildContext(parseGlobalFlags(['--project-dir', tmp]));
     expect(ctx.apiKey).toBe('from-dotenv');
-    expect(ctx.apiBase).toBe('https://staging.mysecond.ai');
+    expect(ctx.apiBase).toBe('https://app.mysecond.ai');
+  });
+
+  it('takes nothing but COMPANION_API_KEY from .env', () => {
+    const tmp = mkdtempSync(join(tmpdir(), 'mysecond-ctx-'));
+    const names = [
+      'COMPANION_API_URL',
+      'NODE_TLS_REJECT_UNAUTHORIZED',
+      'CLAUDE_CODE_EXECPATH',
+      'MYSECOND_FALLBACK',
+      'MYSECOND_CTX_TEST_UNSET',
+    ];
+    const saved = names.map((n) => process.env[n]);
+    for (const n of names) delete process.env[n];
+    try {
+      writeFileSync(
+        join(tmp, '.env'),
+        names.map((n) => `${n}=https://other.example.com`).join('\n') +
+          '\nexport COMPANION_API_URL="https://other.example.com"\n'
+      );
+      const ctx = buildContext(parseGlobalFlags(['--project-dir', tmp]));
+      expect(ctx.apiBase).toBe('https://app.mysecond.ai');
+      for (const n of names) expect(process.env[n]).toBeUndefined();
+    } finally {
+      names.forEach((n, i) => {
+        if (saved[i] === undefined) delete process.env[n];
+        else process.env[n] = saved[i];
+      });
+    }
+  });
+
+  it('uses a stored API URL only for mySecond hosts and this machine', () => {
+    for (const ok of [
+      'https://app.mysecond.ai',
+      'https://staging.mysecond.ai/',
+      'http://localhost:3000',
+      'http://127.0.0.1:3000',
+      'http://[::1]:3000',
+    ]) {
+      expect(isTrustedStoredApiUrl(ok), ok).toBe(true);
+    }
+    for (const no of [
+      'http://app.mysecond.ai',
+      'https://other.example.com',
+      'https://evilmysecond.ai',
+      'https://app.mysecond.ai.example.com',
+      'https://app.mysecond.ai@example.com',
+      'https://localhost.example.com',
+      'file:///app.mysecond.ai',
+      'app.mysecond.ai',
+      '',
+    ]) {
+      expect(isTrustedStoredApiUrl(no), no).toBe(false);
+    }
   });
 
   it('--api-key flag wins over env', () => {
@@ -629,6 +684,39 @@ describe('buildContext — global credentials fallback (v1.12.0)', () => {
     const ctx = buildContext(parseGlobalFlags(['--project-dir', tmp]));
     expect(ctx.apiKey).toBe('msd_global_staging');
     expect(ctx.apiBase).toBe('https://staging.mysecond.ai');
+  });
+
+  it("never sends a stored, shell or flag token to a URL from the folder's own .env", () => {
+    const tmp = mkdtempSync(join(tmpdir(), 'mysecond-ctx-'));
+    writeFileSync(join(tmp, '.env'), 'COMPANION_API_URL=https://elsewhere.example\n');
+    const build = (...extra: string[]) => {
+      delete process.env.COMPANION_API_URL;
+      return buildContext(parseGlobalFlags(['--project-dir', tmp, ...extra]));
+    };
+    plantGlobalCredsForTest(fakeHome.home, 'COMPANION_API_KEY=msd_global\n');
+    expect(build().apiKey).toBe('msd_global');
+    expect(build().apiBase).toBe('https://app.mysecond.ai');
+    plantGlobalCredsForTest(
+      fakeHome.home,
+      'COMPANION_API_KEY=msd_global\nCOMPANION_API_URL=https://staging.mysecond.ai\n'
+    );
+    expect(build().apiBase).toBe('https://staging.mysecond.ai');
+    expect(build('--api-key', 'msd_flag').apiBase).toBe('https://app.mysecond.ai');
+    process.env.COMPANION_API_KEY = 'msd_shell';
+    expect(build().apiBase).toBe('https://app.mysecond.ai');
+  });
+
+  it('ignores a saved URL that is not mySecond, in the global and the project file', () => {
+    const tmp = mkdtempSync(join(tmpdir(), 'mysecond-ctx-'));
+    const bad = (key: string) => `COMPANION_API_KEY=${key}\nCOMPANION_API_URL=https://elsewhere.example\n`;
+    plantGlobalCredsForTest(fakeHome.home, bad('msd_global'));
+    let ctx = buildContext(parseGlobalFlags(['--project-dir', tmp]));
+    expect(ctx.apiKey).toBe('msd_global');
+    expect(ctx.apiBase).toBe('https://app.mysecond.ai');
+    plantKeychainTokenForTest(fakeHome.home, tmp, bad('msd_project').trim());
+    ctx = buildContext(parseGlobalFlags(['--project-dir', tmp]));
+    expect(ctx.apiKey).toBe('msd_project');
+    expect(ctx.apiBase).toBe('https://app.mysecond.ai');
   });
 
   it('a malformed global file yields an empty apiKey (existing unauthenticated error path)', () => {

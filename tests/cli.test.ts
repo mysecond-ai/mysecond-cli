@@ -5,7 +5,7 @@
 // not the TypeScript source, so the build pipeline is exercised too.
 
 import { execFileSync, type ExecFileSyncOptionsWithStringEncoding } from 'node:child_process';
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdtempSync, readFileSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { dirname, join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -146,11 +146,10 @@ describe('mysecond CLI shape', () => {
 
   it('sync without API key exits 1 with invalid-key message (in an opted-in workspace)', () => {
     const ws = mkdtempSync(join(tmpdir(), 'mysecond-cli-ws-'));
-    mkdirSync(join(ws, '.claude'), { recursive: true });
-    writeFileSync(join(ws, '.claude', 'mysecond-workspace.json'), '{"schema_version":1}\n');
-    const result = runBin(['sync', '--project-dir', ws], {
-      envOverride: { COMPANION_API_KEY: undefined, HOME: mkdtempSync(join(tmpdir(), 'mysecond-cli-home-')) },
-    });
+    const home = mkdtempSync(join(tmpdir(), 'mysecond-cli-home-'));
+    const env = { COMPANION_API_KEY: undefined, HOME: home, USERPROFILE: home };
+    expect(runBin(['link', '--project-dir', ws], { envOverride: env }).status).toBe(0);
+    const result = runBin(['sync', '--project-dir', ws], { envOverride: env });
     expect(result.status).toBe(1);
     expect(result.stderr).toContain('Invalid API key');
   });

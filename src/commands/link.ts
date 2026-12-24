@@ -5,7 +5,7 @@
 
 import type { CommandContext } from '../lib/context.js';
 import { isForbiddenProjectDir } from '../lib/mysecond-paths.js';
-import { isMysecondWorkspace, markMysecondWorkspace, workspaceMarkerPath } from '../lib/workspace.js';
+import { isMysecondWorkspace, markMysecondWorkspace } from '../lib/workspace.js';
 
 declare const __VERSION__: string;
 
@@ -24,11 +24,19 @@ export async function runLink(_args: readonly string[], ctx: CommandContext): Pr
     process.stdout.write(`mysecond: would link ${ctx.rootDir} (dry run, nothing written).\n`);
     return 0;
   }
-  markMysecondWorkspace(ctx.rootDir, __VERSION__, 'link');
+  try {
+    markMysecondWorkspace(ctx.rootDir, __VERSION__, 'link');
+  } catch (err) {
+    process.stderr.write(
+      `mysecond: couldn't link ${ctx.rootDir}: ${err instanceof Error ? err.message : String(err)}\n` +
+        '  mySecond needs to write to this folder and to ~/.mysecond. Fix that, then run `mysecond link` again.\n'
+    );
+    return 1;
+  }
   if (!ctx.silent) {
     process.stdout.write(
       `mysecond: linked ${ctx.rootDir}. \`mysecond sync\` will now sync this folder.\n` +
-        `  To stop, delete ${workspaceMarkerPath(ctx.rootDir)}.\n`
+        '  To stop, run `mysecond unlink` here.\n'
     );
   }
   return 0;

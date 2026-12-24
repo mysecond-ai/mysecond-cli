@@ -130,8 +130,17 @@ export function parseGlobalFlags(args: readonly string[]): ParsedFlags {
   return out;
 }
 
-// Loads .env from the project dir into process.env (without dotenv dep).
-// Existing process.env entries take precedence — matches legacy sync-context.js behavior.
+// The only variable a project's .env may supply. A folder can come from anyone
+// (a cloned repo, a shared zip), so its .env must not choose where the CLI
+// sends credentials and files (COMPANION_API_URL), nor change how this process
+// connects or what it runs (NODE_TLS_REJECT_UNAUTHORIZED, CLAUDE_CODE_EXECPATH,
+// MYSECOND_*). Set those in the shell instead.
+const DOTENV_KEY = 'COMPANION_API_KEY';
+
+const DEFAULT_API_BASE = 'https://app.mysecond.ai';
+
+// Loads COMPANION_API_KEY from the project's .env into process.env (without
+// dotenv dep). An existing process.env entry takes precedence.
 function loadDotenv(rootDir: string): void {
   const envPath = resolve(rootDir, '.env');
   if (!existsSync(envPath)) return;
@@ -141,9 +150,31 @@ function loadDotenv(rootDir: string): void {
     const eqIdx = trimmed.indexOf('=');
     if (eqIdx === -1) continue;
     const key = trimmed.slice(0, eqIdx).replace(/^export\s+/, '').trim();
+    if (key !== DOTENV_KEY) continue;
     const val = trimmed.slice(eqIdx + 1).trim().replace(/^["']|["']$/g, '');
     if (process.env[key] === undefined) process.env[key] = val;
   }
+}
+
+/**
+ * Whether a URL saved next to a stored credential may be used. Versions before
+ * 1.13.2 could save a URL that came from a project's .env, so only mySecond
+ * hosts over https, or this machine (local dev), are accepted. A
+ * COMPANION_API_URL set in the shell is the user's own choice and is not
+ * checked here.
+ */
+export function isTrustedStoredApiUrl(raw: string): boolean {
+  let url: URL;
+  try {
+    url = new URL(raw);
+  } catch {
+    return false;
+  }
+  const host = url.hostname;
+  if (host === 'localhost' || host === '127.0.0.1' || host === '[::1]') {
+    return url.protocol === 'http:' || url.protocol === 'https:';
+  }
+  return url.protocol === 'https:' && (host === 'mysecond.ai' || host.endsWith('.mysecond.ai'));
 }
 
 // Item 2 (2026-05-25): credential-format normalization moved into
@@ -204,11 +235,11 @@ export function buildContext(flags: ParsedFlags): CommandContext {
 
   loadDotenv(rootDir);
 
-  // apiBase precedence: process.env COMPANION_API_URL > rescued-from-keychain
-  // dotenv URL > production default. The "rescued-from-keychain" slot is
+  // apiBase precedence: shell COMPANION_API_URL > the URL saved with a stored
+  // credential > production default. The project's .env never sets it. The "rescued-from-keychain" slot is
   // filled below if the keychain-rescue branch fires; declare it as `let`
   // and finalize after resolution so the rescue can override.
-  let apiBase = process.env.COMPANION_API_URL ?? 'https://app.mysecond.ai';
+  let apiBase = process.env.COMPANION_API_URL ?? DEFAULT_API_BASE;
   const apiBaseFromEnv = process.env.COMPANION_API_URL !== undefined;
 
   // Codex P0-1: load device token from keychain at context-build time.
@@ -259,7 +290,13 @@ export function buildContext(flags: ParsedFlags): CommandContext {
       });
       result =
         fromStorage !== null
-          ? { token: fromStorage.token, apiUrl: fromStorage.apiUrl }
+          ? {
+              token: fromStorage.token,
+              apiUrl:
+                fromStorage.apiUrl !== null && isTrustedStoredApiUrl(fromStorage.apiUrl)
+                  ? fromStorage.apiUrl
+                  : null,
+            }
           : null;
     } catch {
       // Best-effort. If storage lookup throws, treat as absent.
