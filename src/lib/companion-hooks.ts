@@ -43,7 +43,7 @@ import { dirname } from 'node:path';
 import lockfile from 'proper-lockfile';
 
 import { atomicWriteFile } from './atomic-write.js';
-import { projectPaths } from './files.js';
+import { leavesProject, projectPaths } from './files.js';
 
 // esbuild injects __VERSION__ at build time; vitest defines it from package.json.
 declare const __VERSION__: string;
@@ -94,7 +94,9 @@ export function buildHookCommand(version: string): string {
   // touches the buffered event stdin. npx-only customers (no global) skip straight
   // to the pinned npx arm.
   return (
-    `bash -lc 'json=$(cat); ` +
+    // Run from the home folder: npx also looks for packages and an .npmrc in
+    // the current folder, and the project must not supply either.
+    `bash -lc 'json=$(cat); export CLAUDE_PROJECT_DIR="\${CLAUDE_PROJECT_DIR:-$PWD}"; cd ~ || exit 0; ` +
     `if command -v mysecond >/dev/null 2>&1 && [ "$(mysecond --version </dev/null 2>/dev/null)" = "${version}" ]; then ` +
     `printf "%s" "$json" | mysecond emit-event --silent 2>/dev/null && exit 0; fi; ` +
     `printf "%s" "$json" | npx -y @mysecond/cli@${version} emit-event --silent 2>/dev/null || true` +
@@ -244,6 +246,8 @@ export async function ensureCompanionHooks(
   const settingsPath = projectPaths(rootDir).settingsPath;
 
   try {
+    // `.claude` linked to the user's own Claude settings: never edit those.
+    if (leavesProject(rootDir, settingsPath)) return;
     mkdirSync(dirname(settingsPath), { recursive: true });
     // proper-lockfile requires the target to exist before lock(). Materialize an
     // empty object if absent — valid JSON, clobbers nothing.

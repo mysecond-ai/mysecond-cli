@@ -27,7 +27,6 @@ function mkState(overrides: Partial<SyncState> = {}): SyncState {
     customerSlug: null,
     lastKnownLatestNpmVersion: null,
     lastUpgradePromptAt: null,
-    lastClaudeBinPath: null,
     installedPluginVersion: null,
     installedPluginContractVersion: null,
     lastPluginRefreshPromptAt: null,

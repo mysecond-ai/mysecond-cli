@@ -4,11 +4,21 @@
 // as it is. `mysecond link` turns sync back on.
 
 import type { CommandContext } from '../lib/context.js';
-import { isMysecondWorkspace, unlinkMysecondWorkspace, workspaceMarkerPath } from '../lib/workspace.js';
+import {
+  claudeDirLeavesProject,
+  isMysecondWorkspace,
+  linkedOutsideNotice,
+  unlinkMysecondWorkspace,
+  workspaceMarkerPath,
+} from '../lib/workspace.js';
 
 declare const __VERSION__: string;
 
 export async function runUnlink(_args: readonly string[], ctx: CommandContext): Promise<number> {
+  if (claudeDirLeavesProject(ctx.rootDir)) {
+    process.stderr.write(linkedOutsideNotice(ctx.rootDir) ?? '');
+    return 1;
+  }
   const wasLinked = isMysecondWorkspace(ctx.rootDir);
   if (ctx.dryRun) {
     process.stdout.write(`mysecond: would unlink ${ctx.rootDir} (dry run, nothing written).\n`);

@@ -61,12 +61,6 @@ export interface SyncState {
   // the same upgrade line.
   lastKnownLatestNpmVersion: string | null;
   lastUpgradePromptAt: string | null;
-  // Last-seen working `claude` CLI path (resolveClaudeBin persists it on a
-  // successful spawn). Lets a plain-terminal context — where
-  // $CLAUDE_CODE_EXECPATH is unset (e.g. the `plugin-install` remediation) —
-  // still resolve the binary instead of falling through to PATH lookups that
-  // fail on desktop-app installs.
-  lastClaudeBinPath: string | null;
   // Plugin version (the `1.{unix-ms}.0` minted by regen) that Claude Code
   // currently has MATERIALIZED for this customer. Written by step-9 and
   // `plugin-refresh` to the version they ACTUALLY installed — which may be an
@@ -103,7 +97,6 @@ function freshEmptyState(): SyncState {
     customerSlug: null,
     lastKnownLatestNpmVersion: null,
     lastUpgradePromptAt: null,
-    lastClaudeBinPath: null,
     installedPluginVersion: null,
     installedPluginContractVersion: null,
     lastPluginRefreshPromptAt: null,

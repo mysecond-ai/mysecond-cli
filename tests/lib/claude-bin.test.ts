@@ -4,7 +4,7 @@ import { delimiter, join } from 'node:path';
 
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
-import { resolveClaudeBin, __testing } from '../../src/lib/claude-bin.js';
+import { readSavedClaudeBin, resolveClaudeBin, saveClaudeBin, __testing } from '../../src/lib/claude-bin.js';
 import { installFakeHome, type FakeHome } from '../helpers/fake-home.js';
 
 // Env keys the resolver reads. Save + clear so the CC bash sandbox (which sets
@@ -168,5 +168,16 @@ describe('resolveClaudeBin', () => {
     process.env.PATH = mkdtempSync(join(tmpdir(), 'mysecond-empty-')); // no claude anywhere
     const r = resolveClaudeBin();
     expect(r).toEqual({ path: 'claude', source: 'fallback' });
+  });
+});
+
+describe('saved claude path', () => {
+  it('is kept in the home folder and ignores relative paths', () => {
+    expect(readSavedClaudeBin()).toBeNull();
+    saveClaudeBin('claude');
+    expect(readSavedClaudeBin()).toBeNull();
+    const p = join(workDir, 'claude');
+    saveClaudeBin(p);
+    expect(readSavedClaudeBin()).toBe(p);
   });
 });

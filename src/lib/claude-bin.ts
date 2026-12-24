@@ -24,9 +24,12 @@
 
 import { spawnSync } from 'node:child_process';
 import type { SpawnSyncOptions } from 'node:child_process';
-import { accessSync, constants } from 'node:fs';
+import { accessSync, constants, readFileSync } from 'node:fs';
 import { homedir } from 'node:os';
-import { delimiter, join } from 'node:path';
+import { delimiter, isAbsolute, join } from 'node:path';
+
+import { atomicWriteFile } from './atomic-write.js';
+import { mysecondHome } from './mysecond-paths.js';
 
 export type ClaudeBinSource =
   | 'execpath'
@@ -41,13 +44,37 @@ export interface ResolvedClaudeBin {
 }
 
 export interface ResolveClaudeBinOpts {
-  /** Last-seen working path persisted in sync-state (resolver step 2). */
+  /** Last-seen working path, from readSavedClaudeBin (resolver step 2). */
   persistedPath?: string | null;
   /**
    * Called when CLAUDE_CODE_EXECPATH is set but does NOT point at an executable
    * — the canary for a Claude Code version bump that moved/removed the binary.
    */
   onExecpathStale?: (execpath: string) => void;
+}
+
+// The last-seen path lives in the home folder. It used to be read from the
+// project's sync-state.json, but a project folder must not name a program to run.
+function savedClaudeBinPath(): string {
+  return join(mysecondHome(), 'claude-bin');
+}
+
+export function readSavedClaudeBin(): string | null {
+  try {
+    return readFileSync(savedClaudeBinPath(), 'utf8').trim() || null;
+  } catch {
+    return null;
+  }
+}
+
+/** Best-effort: without it, a plain terminal falls back to PATH and known locations. */
+export function saveClaudeBin(path: string): void {
+  if (!isAbsolute(path)) return;
+  try {
+    atomicWriteFile(savedClaudeBinPath(), path + '\n', { mode: 0o600, mkdirRecursive: true });
+  } catch {
+    // best-effort
+  }
 }
 
 let cache: ResolvedClaudeBin | undefined;

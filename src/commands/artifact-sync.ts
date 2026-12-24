@@ -5,11 +5,12 @@
 // problems.
 
 import { readFileSync, statSync } from 'node:fs';
+import { join } from 'node:path';
 
 import { artifactsSync, contextFilesPush } from '../lib/api.js';
 import type { CommandContext } from '../lib/context.js';
 import { MysecondError } from '../lib/errors.js';
-import { relativeFromRoot, shortHash } from '../lib/files.js';
+import { leavesProject, relativeFromRoot, shortHash } from '../lib/files.js';
 import {
   CONTEXT_PER_FILE_LIMIT,
   buildAuthoredBy,
@@ -82,7 +83,7 @@ export async function runArtifactSync(
   if (filePath === undefined || filePath.length === 0) return 0;
 
   const relativePath = relativeFromRoot(ctx.rootDir, filePath);
-  if (relativePath === null) return 0;
+  if (relativePath === null || leavesProject(ctx.rootDir, join(ctx.rootDir, relativePath))) return 0;
 
   // Context-file branch — also handles Customs v1 paths (.claude/skills/*,
   // .claude/agents/*, .claude/workflows/*). Both go through the same

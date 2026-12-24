@@ -2,9 +2,11 @@
 
 import { createHash } from 'node:crypto';
 import {
+  lstatSync,
   mkdirSync,
   readdirSync,
   readFileSync,
+  realpathSync,
   rmdirSync,
   unlinkSync,
   writeFileSync,
@@ -34,6 +36,38 @@ export function safePath(baseDir: string, filePath: string): string | null {
     return null;
   }
   return resolved;
+}
+
+// True when `path` really lives outside `rootDir` because it, or a folder on the
+// way to it, is a link. safePath only compares names, so without this a project
+// folder that ships such a link could have sync write, read or upload files
+// elsewhere on the computer. Links that stay inside the project are fine. A path
+// that doesn't exist yet is judged by its nearest existing parent; a link whose
+// target is missing counts as outside, because writing to it creates the target.
+export function leavesProject(rootDir: string, path: string): boolean {
+  let realRoot: string;
+  try {
+    realRoot = realpathSync.native(rootDir);
+  } catch {
+    return false; // no project folder yet, so nothing in it can be a link
+  }
+  let current = resolve(path);
+  for (;;) {
+    try {
+      lstatSync(current);
+      break;
+    } catch {
+      const parent = dirname(current);
+      if (parent === current) return true;
+      current = parent;
+    }
+  }
+  try {
+    const rel = relative(realRoot, realpathSync.native(current));
+    return rel === '..' || rel.startsWith(`..${sep}`) || isAbsolute(rel);
+  } catch {
+    return true;
+  }
 }
 
 // Project-relative path in POSIX form — the wire/state contract. The server's
@@ -73,7 +107,7 @@ export function relativeFromRoot(rootDir: string, filePath: string): string | nu
 
 export function readLocalFile(baseDir: string, filePath: string): string | null {
   const safe = safePath(baseDir, filePath);
-  if (safe === null) return null;
+  if (safe === null || leavesProject(baseDir, safe)) return null;
   try {
     return readFileSync(safe, 'utf8');
   } catch {
@@ -87,6 +121,10 @@ export function writeLocalFile(baseDir: string, filePath: string, content: strin
     process.stderr.write(`mysecond: skipped suspicious path: ${filePath}\n`);
     return false;
   }
+  if (leavesProject(baseDir, safe)) {
+    process.stderr.write(`mysecond: skipped ${filePath}: it links outside this folder\n`);
+    return false;
+  }
   // mkdirSync({ recursive: true }) is a no-op if the directory exists; the
   // existsSync pre-check was redundant.
   mkdirSync(dirname(safe), { recursive: true });
@@ -96,7 +134,7 @@ export function writeLocalFile(baseDir: string, filePath: string, content: strin
 
 export function deleteLocalFile(baseDir: string, filePath: string): boolean {
   const safe = safePath(baseDir, filePath);
-  if (safe === null) return false;
+  if (safe === null || leavesProject(baseDir, safe)) return false;
   try {
     unlinkSync(safe);
   } catch {

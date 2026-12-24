@@ -43,7 +43,6 @@ function emptyState(): SyncState {
     customerSlug: null,
     lastKnownLatestNpmVersion: null,
     lastUpgradePromptAt: null,
-    lastClaudeBinPath: null,
     installedPluginVersion: null,
     installedPluginContractVersion: null,
     lastPluginRefreshPromptAt: null,

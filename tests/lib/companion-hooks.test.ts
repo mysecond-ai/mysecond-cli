@@ -70,6 +70,13 @@ describe('buildHookCommand', () => {
     expect(cmd).toContain(`# ${HOOK_MARKER}`); // P0-3: stable marker
   });
 
+  it('runs from the home folder so the project cannot supply the npx package', () => {
+    const cmd = buildHookCommand('1.8.0');
+    expect(cmd.indexOf('cd ~ || exit 0')).toBeGreaterThan(-1);
+    expect(cmd.indexOf('cd ~ || exit 0')).toBeLessThan(cmd.indexOf('npx -y'));
+    expect(cmd).toContain('CLAUDE_PROJECT_DIR="${CLAUDE_PROJECT_DIR:-$PWD}"');
+  });
+
   it('the marker is independent of the version', () => {
     expect(buildHookCommand('1.8.0')).toContain(HOOK_MARKER);
     expect(buildHookCommand('2.0.0')).toContain(HOOK_MARKER);
