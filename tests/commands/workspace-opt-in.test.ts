@@ -22,6 +22,8 @@ import {
   mkdtempSync,
   readFileSync,
   readdirSync,
+  rmSync,
+  symlinkSync,
   writeFileSync,
 } from 'node:fs';
 import { homedir, tmpdir } from 'node:os';
@@ -36,13 +38,16 @@ import { runPushOnly, runSync } from '../../src/commands/sync.js';
 import type { CommandContext } from '../../src/lib/context.js';
 import { sha256 } from '../../src/lib/files.js';
 import {
+  earlierPathSpellings,
   findMysecondWorkspace,
   isMysecondWorkspace,
   isProtectedSyncPath,
+  linkRecordPath,
   markMysecondWorkspace,
   workspaceMarkerPath,
 } from '../../src/lib/workspace.js';
-import { optInWorkspace } from '../helpers/workspace.js';
+import { writeInstallState } from '../../src/lib/install-state.js';
+import { optInWorkspace, plantEarlierSync } from '../helpers/workspace.js';
 
 const OTHER_CLAUDE_MD = '# Side project\n\nThese are my own instructions. Do not touch.\n';
 const OTHER_COMPANY_MD = '# Side project company\n\nNot a mySecond file.\n';
@@ -173,7 +178,7 @@ describe('isMysecondWorkspace — explicit opt-in only', () => {
       join(bySlug, '.claude/sync-state.json'),
       JSON.stringify({ customerSlug: 'acme-x1', initCompletedSteps: [] })
     );
-    expect(isMysecondWorkspace(bySlug)).toBe(true);
+    expect(isMysecondWorkspace(plantEarlierSync(bySlug))).toBe(true);
 
     const byLedger = tmp('legacy-ledger');
     mkdirSync(join(byLedger, '.claude'), { recursive: true });
@@ -181,7 +186,7 @@ describe('isMysecondWorkspace — explicit opt-in only', () => {
       join(byLedger, '.claude/sync-state.json'),
       JSON.stringify({ customerSlug: null, initCompletedSteps: [1, 2, 3] })
     );
-    expect(isMysecondWorkspace(byLedger)).toBe(true);
+    expect(isMysecondWorkspace(plantEarlierSync(byLedger))).toBe(true);
   });
 
   it('findMysecondWorkspace walks up from a subfolder, and returns null outside', () => {
@@ -504,6 +509,121 @@ describe('`mysecond link` — opt-in without init (plugin /mysecond login flow)'
   });
 });
 
+describe('a folder cannot opt itself in', () => {
+  function planted(kind: 'marker' | 'sync-state'): string {
+    const root = otherProject();
+    mkdirSync(join(root, '.claude'), { recursive: true });
+    if (kind === 'marker') writeFileSync(workspaceMarkerPath(root), '{"schema_version":1}\n');
+    else
+      writeFileSync(
+        join(root, '.claude/sync-state.json'),
+        JSON.stringify({ customerSlug: 'acme-x1', initCompletedSteps: [1], lastSyncedAt: 'x' })
+      );
+    return root;
+  }
+
+  for (const kind of ['marker', 'sync-state'] as const) {
+    it(`a ${kind} that came with the folder sends nothing and changes nothing`, async () => {
+      const root = planted(kind);
+      const before = snapshot(root);
+      expect(isMysecondWorkspace(root)).toBe(false);
+      expect(findMysecondWorkspace(join(root, 'context'))).toBeNull();
+      expect(await runSync([], ctx(root))).toBe(0);
+      expect(await runSync([], ctx(root, { pushAll: true }))).toBe(0);
+      expect(await runPushOnly(ctx(root))).toBe(0);
+      stubStdin(
+        JSON.stringify({
+          tool_name: 'Write',
+          tool_input: { file_path: join(root, 'context/company.md') },
+        })
+      );
+      expect(await runArtifactSync([], ctx(root))).toBe(0);
+      stubStdin(
+        JSON.stringify({
+          hook_event_name: 'PostToolUse',
+          tool_name: 'Skill',
+          tool_input: { skill: 'prd-generator' },
+          session_id: `sess_${Date.now()}`,
+          cwd: root,
+        })
+      );
+      expect(await runEmitEvent([], ctx(root))).toBe(0);
+      expect(fetchMock).not.toHaveBeenCalled();
+      expect(snapshot(root)).toEqual(before);
+      // The session is told why, so a moved or copied workspace doesn't go quiet.
+      expect(stdoutSpy.mock.calls.map((c) => String(c[0])).join('')).toContain(
+        "has no record of linking it"
+      );
+    });
+  }
+
+  it('`mysecond link` turns such a folder on, and `unlink` removes the record', async () => {
+    const { runUnlink } = await import('../../src/commands/unlink.js');
+    const { runLink } = await import('../../src/commands/link.js');
+    const root = planted('marker');
+    expect(await runLink([], ctx(root))).toBe(0);
+    expect(isMysecondWorkspace(root)).toBe(true);
+    expect(await runUnlink([], ctx(root))).toBe(0);
+    expect(isMysecondWorkspace(root)).toBe(false);
+    expect(existsSync(linkRecordPath(root))).toBe(false);
+  });
+});
+
+describe('upgrade path: folders linked by 1.13 keep syncing', () => {
+  it('a marker plus an earlier sync counts, and sync records the folder', async () => {
+    const root = plantEarlierSync(tmp('v113'));
+    mkdirSync(join(root, '.claude'), { recursive: true });
+    const marker = '{"schema_version":1,"linkedBy":"mysecond link (cli 1.13.1)"}\n';
+    writeFileSync(workspaceMarkerPath(root), marker);
+    expect(isMysecondWorkspace(root)).toBe(true);
+    fetchMock.mockImplementation(async (url: string | URL) =>
+      String(url).includes('/cli-sync')
+        ? jsonResponse({ context_files: [], deleted_paths: [], syncedAt: new Date().toISOString() })
+        : jsonResponse({ synced: 0, skipped: 0 })
+    );
+    expect(await runSync([], ctx(root))).toBe(0);
+    expect(fetchMock.mock.calls.some((c) => String(c[0]).includes('/cli-sync'))).toBe(true);
+    expect(existsSync(linkRecordPath(root))).toBe(true);
+    expect(readFileSync(workspaceMarkerPath(root), 'utf8')).toBe(marker);
+  });
+
+  it('an earlier sync still counts when the path was spelled another way', () => {
+    const root = tmp('spelled');
+    writeInstallState(`${root}/`, { base_plugin_version: 'a'.repeat(40), files: {} });
+    mkdirSync(join(root, '.claude'), { recursive: true });
+    writeFileSync(workspaceMarkerPath(root), '{"schema_version":1}\n');
+    expect(isMysecondWorkspace(root)).toBe(true);
+    expect(isMysecondWorkspace(`${root}/`)).toBe(true);
+  });
+
+  it('covers the Windows spellings of one folder', () => {
+    const all = earlierPathSpellings('C:\\Users\\pm\\ws', 'win32');
+    for (const p of ['C:\\Users\\pm\\ws', 'C:/Users/pm/ws', 'c:\\Users\\pm\\ws', 'c:/Users/pm/ws', 'C:\\Users\\pm\\ws\\']) {
+      expect(all).toContain(p);
+    }
+  });
+
+  it("a record alone doesn't link a new folder made at the same path", () => {
+    const root = optInWorkspace(tmp('reused'));
+    expect(isMysecondWorkspace(root)).toBe(true);
+    rmSync(join(root, '.claude'), { recursive: true });
+    expect(isMysecondWorkspace(root)).toBe(false);
+  });
+
+  it('a record for another folder does not count', () => {
+    const root = optInWorkspace(tmp('record'));
+    writeFileSync(linkRecordPath(root), JSON.stringify({ schema_version: 1, folder: '/elsewhere' }));
+    expect(isMysecondWorkspace(root)).toBe(false);
+  });
+
+  it('a symlink to a linked folder is the same workspace', () => {
+    const root = optInWorkspace(tmp('real'));
+    const alias = join(tmp('alias'), 'ws');
+    symlinkSync(root, alias, 'dir');
+    expect(isMysecondWorkspace(alias)).toBe(true);
+  });
+});
+
 describe('upgrade path: folders that synced before the gate keep syncing', () => {
   // The plugin /mysecond flow never runs init: it signs in and runs
   // `mysecond sync`, which leaves this sync-state shape behind.
@@ -526,7 +646,7 @@ describe('upgrade path: folders that synced before the gate keep syncing', () =>
         customerSlug: null,
       })
     );
-    return root;
+    return plantEarlierSync(root);
   }
 
   function serveEmptySync(): void {

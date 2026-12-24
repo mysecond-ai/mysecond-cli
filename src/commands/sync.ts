@@ -62,8 +62,10 @@ import {
 } from '../lib/sync-state.js';
 import {
   NOT_A_WORKSPACE_MESSAGE,
+  claimsLinkFromElsewhere,
   isMysecondWorkspace,
   isProtectedSyncPath,
+  LINKED_ELSEWHERE_MESSAGE,
   migrateLegacyWorkspace,
 } from '../lib/workspace.js';
 
@@ -1035,7 +1037,11 @@ export async function runSync(
   // folder a token. Only folders where `mysecond init` ran may sync. Silent
   // (hook) runs exit 0 without a word so unrelated projects see nothing.
   if (!isMysecondWorkspace(ctx.rootDir)) {
-    if (!ctx.silent) process.stderr.write(NOT_A_WORKSPACE_MESSAGE);
+    // Say it on hook runs too (stdout is what the session shows), so a moved or
+    // copied workspace doesn't just go quiet.
+    if (claimsLinkFromElsewhere(ctx.rootDir)) {
+      (ctx.silent ? process.stdout : process.stderr).write(LINKED_ELSEWHERE_MESSAGE);
+    } else if (!ctx.silent) process.stderr.write(NOT_A_WORKSPACE_MESSAGE);
     return 0;
   }
   // A folder that qualified through pre-gate sync state (e.g. a plugin

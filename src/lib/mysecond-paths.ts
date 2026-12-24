@@ -1,7 +1,7 @@
 // `~/.mysecond/...` path helpers — the mySecond-managed dir per Decision 0-C.
 // Cross-platform via `os.homedir()` + `path.join()` (guardrail #4 — never `/` or `~`).
 
-import { readFileSync } from 'node:fs';
+import { readFileSync, realpathSync } from 'node:fs';
 import { homedir } from 'node:os';
 import { join, resolve } from 'node:path';
 
@@ -241,6 +241,11 @@ export function isForbiddenProjectDir(absolutePath: string): boolean {
   // mySecond skills in ~/.claude/skills (user scope, loaded in every project)
   // and the hooks would treat every project under ~ as mySecond's.
   if (resolve(absolutePath) === resolve(home)) return true;
+  try {
+    if (realpathSync.native(absolutePath) === realpathSync.native(home)) return true;
+  } catch {
+    // Doesn't exist (yet), so it can't be a link to the home folder.
+  }
   if (absolutePath === join(home, '.ssh')) return true;
   if (absolutePath === join(home, '.claude')) return true;
   if (absolutePath === mysecondHome()) return true;
